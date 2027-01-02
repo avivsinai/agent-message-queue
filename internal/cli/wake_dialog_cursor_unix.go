@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -178,6 +179,22 @@ func checkCursorDialogHook() (doctorCheck, bool) {
 			commands = append(commands, installed{event, command})
 		}
 	}
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		check.Message = "not installed: a wake doorbell can answer a Cursor approval prompt; " + remedy
+		check.dialogHookNeedsInstall = true
+		return check, true
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		check.Message = err.Error()
+		check.dialogHookReadErr = dialogHookErrorCause(err)
+		return check, true
+	}
+	if err := hookfile.ValidateCursorHooks(raw); err != nil {
+		check.Message = fmt.Sprintf("Cursor ignores %s: %v; %s", path, err, remedy)
+		check.dialogHookReadErr = dialogHookErrorCause(err)
+		return check, true
+	}
 	switch {
 	case len(commands) == 0:
 		check.Message = "not installed: a wake doorbell can answer a Cursor approval prompt; " + remedy
@@ -185,15 +202,6 @@ func checkCursorDialogHook() (doctorCheck, bool) {
 		return check, true
 	case len(missing) > 0:
 		check.Message = fmt.Sprintf("partly installed, missing %s; %s", strings.Join(missing, ", "), remedy)
-		check.dialogHookNeedsInstall = true
-		return check, true
-	}
-	if raw, err := os.ReadFile(path); err != nil {
-		check.Message = err.Error()
-		check.dialogHookReadErr = dialogHookErrorCause(err)
-		return check, true
-	} else if err := hookfile.ValidateCursorHooks(raw); err != nil {
-		check.Message = fmt.Sprintf("Cursor ignores %s: %v; %s", path, err, remedy)
 		check.dialogHookNeedsInstall = true
 		return check, true
 	}

@@ -188,7 +188,7 @@ func TestDialogHookNoticeReadErrors(t *testing.T) {
 			}
 			before := snapshotLaunchTree(t, os.Getenv("HOME"))
 			notices := dialogHookNotices(dialogHookNoticeAgents(harness))
-			want := fmt.Sprintf("%s dialog hook could not be checked: %s. Fix or remove %s, then run amq setup again.", harness, reason, path)
+			want := fmt.Sprintf("%s dialog hook could not be checked: %s. Fix %s, then run amq setup again.", harness, reason, path)
 			if len(notices) != 1 || notices[0].Message != want || strings.Count(notices[0].Message, path) != 1 {
 				t.Fatalf("read-error notices = %+v, want %q with one path", notices, want)
 			}
@@ -210,7 +210,7 @@ func TestDialogHookNoticeReadErrors(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
 			notices := dialogHookNotices(dialogHookNoticeAgents(harness))
-			want := fmt.Sprintf("%s dialog hook could not be checked: permission denied. Fix or remove %s, then run amq setup again.", harness, path)
+			want := fmt.Sprintf("%s dialog hook could not be checked: permission denied. Fix %s, then run amq setup again.", harness, path)
 			if len(notices) != 1 || notices[0].Message != want || strings.Count(notices[0].Message, path) != 1 {
 				t.Fatalf("read-error notices = %+v, want %q with one path", notices, want)
 			}
@@ -220,6 +220,60 @@ func TestDialogHookNoticeReadErrors(t *testing.T) {
 			assertDialogHookHomeUnchanged(t, before)
 		})
 	}
+	t.Run("cursor rejected settings", func(t *testing.T) {
+		// Review finding: Cursor settings the installer also rejects offered an install instead of a file repair.
+		isolateDialogHookNotice(t)
+		path := dialogHookNoticeSettingsPath(t, "cursor")
+		if err := os.WriteFile(path, []byte(`{"hooks":{}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		check, present := checkCursorDialogHook()
+		wantDoctor := fmt.Sprintf("Cursor ignores %s: hooks file needs a numeric positive integer \"version\"; remedy: amq wake install-dialog-hook --harness cursor", path)
+		if !present || check.Message != wantDoctor {
+			t.Fatalf("Cursor doctor = %+v, present=%t, want %q", check, present, wantDoctor)
+		}
+		notices := dialogHookNotices(dialogHookNoticeAgents("cursor"))
+		want := fmt.Sprintf("cursor dialog hook could not be checked: hooks file needs a numeric positive integer \"version\". Fix %s, then run amq setup again.", path)
+		if len(notices) != 1 || notices[0].Message != want {
+			t.Fatalf("Cursor validation notices = %+v, want %q", notices, want)
+		}
+	})
+	t.Run("cursor missing settings keeps install notice", func(t *testing.T) {
+		// Review finding: moving Cursor validation before the missing-file check turned a normal install into a read error.
+		isolateDialogHookNotice(t)
+		if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".cursor"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		check, present := checkCursorDialogHook()
+		wantDoctor := "not installed: a wake doorbell can answer a Cursor approval prompt; remedy: amq wake install-dialog-hook --harness cursor"
+		if !present || check.Message != wantDoctor || !check.dialogHookNeedsInstall {
+			t.Fatalf("Cursor doctor = %+v, present=%t", check, present)
+		}
+		notices := dialogHookNotices(dialogHookNoticeAgents("cursor"))
+		want := "cursor dialog hook is missing or stale, so a wake doorbell can answer an open approval dialog. Install: amq wake install-dialog-hook --harness cursor"
+		if len(notices) != 1 || notices[0].Message != want {
+			t.Fatalf("Cursor missing-file notices = %+v", notices)
+		}
+	})
+	t.Run("cursor comment markers in string", func(t *testing.T) {
+		// Review finding: a Cursor comment marker inside a string needs the repair remedy rather than an install remedy.
+		isolateDialogHookNotice(t)
+		path := dialogHookNoticeSettingsPath(t, "cursor")
+		contents := `{"version":1,"hooks":{"preToolUse":[{"command":"printf '//'"}]}}`
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		check, present := checkCursorDialogHook()
+		wantDoctor := fmt.Sprintf("Cursor ignores %s: comment markers inside strings change the hooks file; escape / as \\/ and * as \\u002a; remedy: amq wake install-dialog-hook --harness cursor", path)
+		if !present || check.Message != wantDoctor {
+			t.Fatalf("Cursor doctor = %+v, present=%t, want %q", check, present, wantDoctor)
+		}
+		notices := dialogHookNotices(dialogHookNoticeAgents("cursor"))
+		want := fmt.Sprintf("cursor dialog hook could not be checked: comment markers inside strings change the hooks file; escape / as \\/ and * as \\u002a. Fix %s, then run amq setup again.", path)
+		if len(notices) != 1 || notices[0].Message != want {
+			t.Fatalf("Cursor comment notices = %+v, want %q", notices, want)
+		}
+	})
 	t.Run("codex nested type error", func(t *testing.T) {
 		// Review finding: a nested JSON type error exposed a Go struct type instead of its JSON field path.
 		isolateDialogHookNotice(t)
@@ -228,7 +282,7 @@ func TestDialogHookNoticeReadErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 		notices := dialogHookNotices(dialogHookNoticeAgents("codex"))
-		want := fmt.Sprintf("codex dialog hook could not be checked: hooks.PreToolUse has the wrong type. Fix or remove %s, then run amq setup again.", path)
+		want := fmt.Sprintf("codex dialog hook could not be checked: hooks.PreToolUse has the wrong type. Fix %s, then run amq setup again.", path)
 		if len(notices) != 1 || notices[0].Message != want {
 			t.Fatalf("nested-type notices = %+v, want %q", notices, want)
 		}
@@ -245,7 +299,7 @@ func TestDialogHookNoticeReadErrors(t *testing.T) {
 		}
 		before := snapshotLaunchTree(t, os.Getenv("HOME"))
 		notices := dialogHookNotices(dialogHookNoticeAgents("claude"))
-		want := fmt.Sprintf("claude dialog hook could not be checked: not a directory. Fix or remove %s, then run amq setup again.", dir)
+		want := fmt.Sprintf("claude dialog hook could not be checked: not a directory. Fix the permissions or type of %s, then run amq setup again.", dir)
 		if len(notices) != 1 || notices[0].Message != want {
 			t.Fatalf("home-error notices = %+v, want %q", notices, want)
 		}
@@ -271,7 +325,7 @@ func TestDialogHookNoticeReadErrors(t *testing.T) {
 			t.Fatal("symlink loop unexpectedly resolved")
 		}
 		notices := dialogHookNotices(dialogHookNoticeAgents("claude"))
-		want := fmt.Sprintf("claude dialog hook could not be checked: %s. Fix or remove %s, then run amq setup again.", statErr, dir)
+		want := fmt.Sprintf("claude dialog hook could not be checked: permission denied. Fix the permissions or type of %s, then run amq setup again.", dir)
 		if len(notices) != 1 || notices[0].Message != want {
 			t.Fatalf("home-stat notices = %+v, want %q", notices, want)
 		}
@@ -289,8 +343,122 @@ func TestDialogHookNoticeReadErrors(t *testing.T) {
 		if !present || check.Status != "ok" || check.Message != "installed" || !dialogGuardEnabled("codex") {
 			t.Fatalf("Codex guard changed: check=%+v present=%t enabled=%t", check, present, dialogGuardEnabled("codex"))
 		}
+		notices := dialogHookNotices(dialogHookNoticeAgents("codex"))
+		want := fmt.Sprintf("codex dialog hook could not be checked: settings is not valid TOML. Fix %s, then run amq setup again.", codexRequirementsPath)
+		if len(notices) != 1 || notices[0].Message != want {
+			t.Fatalf("requirements notices = %+v, want %q", notices, want)
+		}
+		assertDialogHookHomeUnchanged(t, before)
+	})
+	t.Run("unreadable codex config names file without guard change", func(t *testing.T) {
+		// Review finding: a Codex config read error named hooks.json and changed the guard instead of only reporting config.toml.
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores filesystem permission denials")
+		}
+		isolateDialogHookNotice(t)
+		installDialogHookForNoticeTest(t, "codex")
+		path := filepath.Join(os.Getenv("CODEX_HOME"), "config.toml")
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := snapshotLaunchTree(t, os.Getenv("HOME"))
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+		check, present := checkCodexDialogHook()
+		if !present || check.Status != "warn" || !strings.Contains(check.Message, "untrusted") || dialogGuardEnabled("codex") {
+			t.Fatalf("Codex guard changed: check=%+v present=%t enabled=%t", check, present, dialogGuardEnabled("codex"))
+		}
+		notices := dialogHookNotices(dialogHookNoticeAgents("codex"))
+		want := fmt.Sprintf("codex dialog hook could not be checked: permission denied. Fix %s, then run amq setup again.", path)
+		if len(notices) != 1 || notices[0].Message != want {
+			t.Fatalf("config notices = %+v, want %q", notices, want)
+		}
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		assertDialogHookHomeUnchanged(t, before)
+	})
+	t.Run("codex requirements type error", func(t *testing.T) {
+		// Review finding: a TOML type error exposed the Go struct instead of a plain parse reason.
+		isolateDialogHookNotice(t)
+		installDialogHookForNoticeTest(t, "codex")
+		writeCodexDialogTrustForNoticeTest(t, "")
+		if err := os.WriteFile(codexRequirementsPath, []byte("allow_managed_hooks_only = \"yes\""), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		notices := dialogHookNotices(dialogHookNoticeAgents("codex"))
+		want := fmt.Sprintf("codex dialog hook could not be checked: settings has a value of the wrong type. Fix %s, then run amq setup again.", codexRequirementsPath)
+		if len(notices) != 1 || notices[0].Message != want {
+			t.Fatalf("requirements type notices = %+v, want %q", notices, want)
+		}
+	})
+	t.Run("codex config type error", func(t *testing.T) {
+		// Review finding: a Codex features type error exposed Go implementation details.
+		isolateDialogHookNotice(t)
+		installDialogHookForNoticeTest(t, "codex")
+		writeCodexDialogTrustForNoticeTest(t, "")
+		path := filepath.Join(os.Getenv("CODEX_HOME"), "config.toml")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, append([]byte("features = 5\n"), raw...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		notices := dialogHookNotices(dialogHookNoticeAgents("codex"))
+		want := fmt.Sprintf("codex dialog hook could not be checked: settings has a value of the wrong type. Fix %s, then run amq setup again.", path)
+		if len(notices) != 1 || notices[0].Message != want {
+			t.Fatalf("config type notices = %+v, want %q", notices, want)
+		}
+	})
+	t.Run("codex config parse error", func(t *testing.T) {
+		// Review finding: a Codex config parse error needs a plain reason and must not advise deleting all Codex settings.
+		isolateDialogHookNotice(t)
+		installDialogHookForNoticeTest(t, "codex")
+		path := filepath.Join(os.Getenv("CODEX_HOME"), "config.toml")
+		if err := os.WriteFile(path, []byte("features = ["), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		notices := dialogHookNotices(dialogHookNoticeAgents("codex"))
+		want := fmt.Sprintf("codex dialog hook could not be checked: settings is not valid TOML. Fix %s, then run amq setup again.", path)
+		if len(notices) != 1 || notices[0].Message != want {
+			t.Fatalf("config parse notices = %+v, want %q", notices, want)
+		}
+	})
+	t.Run("unreadable codex requirements", func(t *testing.T) {
+		// Review finding: an unreadable admin requirements file needs its own path and must not advise removal.
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores filesystem permission denials")
+		}
+		isolateDialogHookNotice(t)
+		installDialogHookForNoticeTest(t, "codex")
+		if err := os.WriteFile(codexRequirementsPath, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := snapshotLaunchTree(t, os.Getenv("HOME"))
+		if err := os.Chmod(codexRequirementsPath, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(codexRequirementsPath, 0o600) })
+		notices := dialogHookNotices(dialogHookNoticeAgents("codex"))
+		want := fmt.Sprintf("codex dialog hook could not be checked: permission denied. Fix %s, then run amq setup again.", codexRequirementsPath)
+		if len(notices) != 1 || notices[0].Message != want {
+			t.Fatalf("requirements read notices = %+v, want %q", notices, want)
+		}
+		if err := os.Chmod(codexRequirementsPath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		assertDialogHookHomeUnchanged(t, before)
+	})
+	t.Run("missing codex config files stay quiet", func(t *testing.T) {
+		// Review finding: missing Codex config files must stay quiet when notice-only errors are added.
+		isolateDialogHookNotice(t)
+		installDialogHookForNoticeTest(t, "codex")
+		before := snapshotLaunchTree(t, os.Getenv("HOME"))
 		if notices := dialogHookNotices(dialogHookNoticeAgents("codex")); len(notices) != 0 {
-			t.Fatalf("requirements notices = %+v", notices)
+			t.Fatalf("missing-config notices = %+v", notices)
 		}
 		assertDialogHookHomeUnchanged(t, before)
 	})
@@ -444,11 +612,42 @@ func TestDialogHookNoticeText(t *testing.T) {
 	})
 }
 
+func TestDialogHookNoticeHomeUnset(t *testing.T) {
+	// Review finding: the real unset-HOME path produced an empty file remedy.
+	isolateDialogHookNotice(t)
+	t.Setenv("HOME", "")
+	notices := dialogHookNotices(dialogHookNoticeAgents("claude"))
+	want := "claude dialog hook could not be checked: home folder is not set. Set HOME, then run amq setup again."
+	if len(notices) != 1 || notices[0].Message != want {
+		t.Fatalf("home-unset notices = %+v, want %q", notices, want)
+	}
+}
+
+func TestDialogHookNoticeRemediesAvoidRemove(t *testing.T) {
+	// Review finding: every notice kind must preserve existing settings and hooks instead of advising removal.
+	for _, test := range []struct {
+		name   string
+		notice dialogHookNotice
+	}{
+		{name: "missing", notice: dialogHookNoticeFor("claude", "/fixture/settings.json", nil)},
+		{name: "file", notice: dialogHookNoticeFor("claude", "/fixture/settings.json", errors.New("invalid JSON"))},
+		{name: "config", notice: dialogHookNoticeFor("codex", "/fixture/config.toml", &dialogHookConfigError{errors.New("invalid TOML")})},
+		{name: "home", notice: dialogHookNoticeFor("claude", "/fixture/claude", &dialogHookHomeError{errors.New("not a directory")})},
+		{name: "home unset", notice: dialogHookNoticeFor("claude", "", errors.New("$HOME is not defined"))},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if strings.Contains(test.notice.Message, "remove") {
+				t.Fatalf("notice advises removal: %q", test.notice.Message)
+			}
+		})
+	}
+}
+
 func TestDialogHookNoticeStatusError(t *testing.T) {
 	// Review finding: a read error offered an install command that would fail on the same file.
 	const settings = "/fixture/claude/settings.json"
 	notice := dialogHookNoticeFor("claude", settings, errors.New("invalid JSON"))
-	want := "claude dialog hook could not be checked: invalid JSON. Fix or remove " + settings + ", then run amq setup again."
+	want := "claude dialog hook could not be checked: invalid JSON. Fix " + settings + ", then run amq setup again."
 	if notice.Message != want || strings.Contains(notice.Message, "Install:") {
 		t.Fatalf("status error message = %q, want %q", notice.Message, want)
 	}

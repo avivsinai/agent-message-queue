@@ -4,6 +4,7 @@ package cli
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
@@ -19,12 +20,15 @@ func dialogHookStatus(harness string) (string, bool, error) {
 		name = "settings.json"
 	}
 	settings := filepath.Join(dir, name)
-	switch state := describeMissingDir(dir); state {
-	case "":
-	case "absent":
+	info, statErr := os.Stat(dir)
+	switch {
+	case statErr == nil && info.IsDir():
+	case os.IsNotExist(statErr):
 		return settings, true, nil
+	case statErr != nil:
+		return dir, false, &dialogHookHomeError{dialogHookErrorCause(statErr)}
 	default:
-		return dir, false, errors.New(state)
+		return dir, false, &dialogHookHomeError{errors.New("not a directory")}
 	}
 	checks := map[string]func() (doctorCheck, bool){
 		"claude": func() (doctorCheck, bool) { return claudeDialogHookCheck(dialogguard.ClaudeVersion{}, false) },
@@ -33,6 +37,9 @@ func dialogHookStatus(harness string) (string, bool, error) {
 	}
 	check, present := checks[harness]()
 	if present && check.dialogHookReadErr != nil {
+		if check.dialogHookReadPath != "" {
+			settings = check.dialogHookReadPath
+		}
 		return settings, false, check.dialogHookReadErr
 	}
 	return settings, present && check.dialogHookNeedsInstall, nil
