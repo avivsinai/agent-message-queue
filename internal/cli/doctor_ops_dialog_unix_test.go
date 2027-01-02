@@ -1049,3 +1049,148 @@ func TestPiNonTerminalActionGateAdvisoryPromptIDJoinsWithoutWakeHold(t *testing.
 		t.Fatalf("shutdown liveness dialog = %+v; want ignored", d)
 	}
 }
+
+// A Grok seat's prompt reads open from the marker its status relay writes.
+// Past the quiet hold it reads unconfirmed only while that relay runs. With
+// no prompt marker nothing proves that Grok reports its status, so the seat
+// reads not_assessed, never none. agy keeps its own rule past the quiet hold.
+func TestDoctorReportsGrokPrompts(t *testing.T) {
+	now := time.Now()
+	past := now.Add(wakeDialogQuietHold + time.Minute)
+	relayGone := func(m *wakeDialogMarker) { m.Host = &launch.HolderIdentity{PID: 99999999, ProcessStart: "1"} }
+	for _, tc := range []struct {
+		name  string
+		relay osc7501Harness
+		kind  string
+		// edit changes the marker the relay wrote.
+		edit   func(*wakeDialogMarker)
+		closed bool
+		at     time.Time
+		state  string
+		what   string
+	}{
+		{name: "permission open", relay: grokStatus, kind: "permission", at: now, state: dialogStateOpen, what: "permission"},
+		{name: "question open", relay: grokStatus, kind: "question", at: now, state: dialogStateOpen, what: "question"},
+		{name: "sign-in open", relay: grokStatus, kind: "auth", at: now, state: dialogStateOpen, what: "auth"},
+		{name: "past the quiet hold, relay runs", relay: grokStatus, kind: "question", at: past, state: dialogStateUnconfirmed, what: "question"},
+		{name: "past the quiet hold, no relay recorded", relay: grokStatus, kind: "question", edit: func(m *wakeDialogMarker) { m.Host = nil }, at: past, state: dialogStateNotAssessed},
+		{name: "relay gone", relay: grokStatus, kind: "permission", edit: relayGone, at: now, state: dialogStateNotAssessed},
+		{name: "relay gone, past the quiet hold", relay: grokStatus, kind: "permission", edit: relayGone, at: past, state: dialogStateNotAssessed},
+		{name: "prompt answered", relay: grokStatus, kind: "permission", closed: true, at: now, state: dialogStateNotAssessed},
+		{name: "no marker", relay: grokStatus, at: now, state: dialogStateNotAssessed},
+		{name: "unknown kind", relay: grokStatus, kind: "permission", edit: func(m *wakeDialogMarker) { m.Kind = "other" }, at: now, state: dialogStateNotAssessed},
+		{name: "unknown event", relay: grokStatus, kind: "permission", edit: func(m *wakeDialogMarker) { m.Event = "Other" }, at: now, state: dialogStateNotAssessed},
+		{name: "agy permission open", relay: agyStatus, kind: "permission", at: now, state: dialogStateOpen, what: "permission"},
+		{name: "agy past the quiet hold", relay: agyStatus, kind: "permission", at: past, state: dialogStateNotAssessed},
+	} {
+		t.Run(tc.relay.name+" "+tc.name, func(t *testing.T) {
+			root := secureTempDirForTest(t)
+			if err := fsq.EnsureAgentDirs(root, "worker"); err != nil {
+				t.Fatal(err)
+			}
+			sink, err := newOSC7501Sink(root, "worker", tc.relay, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = sink.Close() })
+			if tc.kind != "" {
+				sink.onState("blocked", tc.kind, "")
+			}
+			if tc.closed {
+				sink.onState("working", "", "")
+			}
+			if tc.edit != nil {
+				path := filepath.Join(fsq.AgentBase(root, "worker"), wakeDialogFileName)
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var marker wakeDialogMarker
+				if err := json.Unmarshal(raw, &marker); err != nil {
+					t.Fatal(err)
+				}
+				tc.edit(&marker)
+				if raw, err = json.Marshal(marker); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d := agentDialogState(root, "worker", tc.relay.name, tc.at)
+			if d.State != tc.state || d.What != tc.what || d.Harness != tc.relay.name {
+				t.Fatalf("dialog = %+v, want %s with what %q and harness %s", d, tc.state, tc.what, tc.relay.name)
+			}
+			if waits := tc.what != ""; waits != (d.OpenedAt != "") {
+				t.Fatalf("dialog = %+v, want opened_at only for a waiting prompt", d)
+			}
+		})
+	}
+}
+
+// A Grok prompt the relay reports reaches the board through doctor --ops: the
+// floor raises seat_waits_on_dialog and the owner's Inbox gets a blocking item.
+func TestGrokPromptRaisesSeatWaitsOnDialog(t *testing.T) {
+	baseRoot := secureTempDirForTest(t)
+	seatRoot := filepath.Join(baseRoot, "s1")
+	if err := fsq.EnsureRootDirs(seatRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(seatRoot, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteConfig(filepath.Join(seatRoot, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"worker"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	encode := func(v any) []byte {
+		t.Helper()
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if err := os.WriteFile(agentidentity.Path(seatRoot, "worker"), encode(agentidentity.New("worker", harness.Grok, "", time.Now())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sink, err := newOSC7501Sink(seatRoot, "worker", grokStatus, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sink.Close() })
+	sink.onState("blocked", "permission", "")
+
+	at := time.Now().UTC().Add(board.DialogWaitDefault + time.Minute)
+	res := source.BuildAMQ(source.AMQCapture{
+		Env: encode(map[string]any{"root": seatRoot, "base_root": baseRoot, "session_name": "s1", "me": "worker"}),
+		SessionList: encode(map[string]any{"sessions": []map[string]any{
+			{"name": "s1", "kind": "canonical", "path": seatRoot, "agents": []string{"worker"}},
+		}}),
+		Who: encode([]map[string]any{
+			{"name": "s1", "scope": "session", "root": seatRoot, "agents": []map[string]string{{"handle": "worker"}}},
+		}),
+		Doctor:     map[string][]byte{"s1": encode(map[string]any{"ops": runOpsChecks(seatRoot, "test_source", false)})},
+		ThreadOpen: []byte(`{"schema":"amq/thread-open/v1","threads":[]}`),
+		ObservedAt: at,
+	})
+	if res.Status != board.StatusOK {
+		t.Fatalf("BuildAMQ status = %s (%s)", res.Status, res.Detail)
+	}
+	cfg := board.DefaultConfig()
+	snapshot := board.Snapshot{PublishedAt: at, Input: board.Input{Now: at, Results: []board.NamedResult{{Name: "amq", Result: res}}}}
+	model := snapshot.Project(cfg, at, "test")
+	problems, err := board.Check(model, cfg, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(problems, func(p board.Problem) bool {
+		return p.Kind == board.ProblemSeatWaitsOnDialog && p.Session == "s1" && p.Handle == "worker"
+	}) {
+		t.Fatalf("problems = %+v, want %s for s1/worker", problems, board.ProblemSeatWaitsOnDialog)
+	}
+	if !slices.ContainsFunc(model.Inbox.Items, func(it board.OwnerItem) bool {
+		return it.Kind == "prompt" && it.Blocking && strings.Contains(it.Summary, "(permission)")
+	}) {
+		t.Fatalf("inbox = %+v, want a blocking prompt item naming permission", model.Inbox.Items)
+	}
+}

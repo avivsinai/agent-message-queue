@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,8 +38,8 @@ const (
 	// marker.
 	dialogStateNone = "none"
 	// dialogStateNotAssessed says nothing was measured: a harness with no
-	// prompt writer (grok, unknown), or a Claude Code or Codex seat whose
-	// dialog guard is off or not installed.
+	// prompt writer (unknown), a Claude Code or Codex seat whose dialog
+	// guard is off or not installed, or a Grok seat with no prompt marker.
 	dialogStateNotAssessed = "not_assessed"
 )
 
@@ -61,7 +62,7 @@ func dialogHarnessName(name string) string {
 // dialogWhat is the what field: the tool name of a prompt marker (Claude
 // Code AskUserQuestion, ExitPlanMode or a permission; Codex
 // PermissionRequest), the prompt kind of a pi marker, the kind of an agy
-// marker, or empty. No marker carries command text. The value is a NAME:
+// or Grok marker, or empty. No marker carries command text. The value is a NAME:
 // only [A-Za-z0-9_.:-], at most dialogguard.NameMax characters; anything else reads empty
 // (not cut, not escaped) so the row says "a prompt" with no bracket and no
 // marker text reaches the JSON or the text row.
@@ -72,7 +73,7 @@ func dialogWhat(marker wakeDialogMarker) string {
 		return dialogName(marker.Tool)
 	case harness.Codex:
 		return dialogName(marker.Tool)
-	case harness.Pi, harness.Agy:
+	case harness.Pi, harness.Agy, harness.Grok:
 		return dialogName(marker.Kind)
 	}
 	return ""
@@ -100,7 +101,8 @@ func opsAgentDialogFor(agent *opsAgent, root, handle string, now time.Time) *ops
 // must answer at that terminal: Claude Code PermissionRequest and the
 // PreToolUse of the AskUserQuestion and ExitPlanMode dialogs, Codex
 // PermissionRequest turn markers, pi ui_prompt and project_trust, agy
-// permission and auth, the coop exec Startup markers (a trust, update or
+// permission and auth, the kinds the Grok status relay holds for
+// (grokStatus.holds), the coop exec Startup markers (a trust, update or
 // hook-review screen before the first turn) and a Cursor Startup marker
 // (Cursor's trust and sandbox prompts before the first turn, released only
 // by the Cursor dialog hook: Cursor queues a prompt during an approval, so
@@ -121,6 +123,8 @@ func dialogPromptMarker(marker wakeDialogMarker) bool {
 		return marker.Event == "ui_prompt" || marker.Event == "project_trust"
 	case harness.Agy:
 		return marker.Kind == "permission" || marker.Kind == "auth"
+	case harness.Grok:
+		return marker.Event == osc7501DialogEvent && slices.Contains(grokStatus.holds, marker.Kind)
 	case harness.Cursor:
 		return marker.Event == wakeDialogStartupEvent
 	}
@@ -139,8 +143,8 @@ type opsAgentDialog struct {
 	// Harness is the marker's harness, or the seat's when the marker
 	// names none (Claude Code hooks write none).
 	Harness string `json:"harness,omitempty"`
-	// What is the tool name, the pi prompt kind or the agy kind; empty
-	// when the marker names none.
+	// What is the tool name, the pi prompt kind, or the agy or Grok kind;
+	// empty when the marker names none.
 	What string `json:"what,omitempty"`
 	// PromptID is the waiting marker's lowercase canonical RFC 4122 UUID
 	// prompt_id, when present and valid.
@@ -151,12 +155,12 @@ type opsAgentDialog struct {
 }
 
 // dialogAssessed says whether this harness's dialog state is measured at
-// all: the marker writers of Claude Code, Codex, pi, agy and Cursor
+// all: the marker writers of Claude Code, Codex, pi, agy, Grok and Cursor
 // (Startup only) are. Any other or unknown harness (an empty identity
 // harness is unknown) is not.
 func dialogAssessed(name string) bool {
 	switch dialogHarnessName(name) {
-	case harness.Claude, harness.Codex, harness.Pi, harness.Agy, harness.Cursor:
+	case harness.Claude, harness.Codex, harness.Pi, harness.Agy, harness.Grok, harness.Cursor:
 		return true
 	}
 	return false
@@ -172,7 +176,9 @@ func dialogAssessed(name string) bool {
 // stays on top: the name mapping, which harnesses are assessed, which
 // markers are prompts the owner must answer (dialogPromptMarker), and the
 // none rules (a guardless Claude Code or Codex seat, a pi seat without a
-// live bridge heartbeat, a markerless agy seat, a guardless Cursor seat).
+// live bridge heartbeat, a markerless agy seat, a Grok seat, a guardless
+// Cursor seat). A Grok prompt whose relay still runs stays unconfirmed past
+// the quiet hold (retainedGrokPrompt).
 // A Codex request that Codex reviews itself is no wait while
 // codexSelfReview keeps it quiet.
 // Fresh proves open; past the quiet hold the marker still exists, so the
@@ -220,6 +226,9 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 	sourceOn := false
 	for _, entry := range entries {
 		state, _ := evidence.entryState(entry, now, read, func(int) bool { return true })
+		if state == wakeDialogClosed && retainedGrokPrompt(entry) {
+			state = wakeDialogUnknown
+		}
 		if state == wakeDialogClosed {
 			continue
 		}
@@ -321,6 +330,11 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 			return opsAgentDialog{State: dialogStateNotAssessed, Harness: identityHarness}
 		}
 		return opsAgentDialog{State: dialogStateNone, Harness: identityHarness}
+	case identityHarness == harness.Grok:
+		// The relay writes a marker only while a prompt is open and records
+		// nowhere that Grok reports its status. So no marker is no proof
+		// that no prompt is open, and a Grok seat never reads none.
+		return opsAgentDialog{State: dialogStateNotAssessed, Harness: identityHarness}
 	case identityHarness == harness.Cursor:
 		// Cursor's other markers open on every tool call, so a markerless
 		// Cursor seat reads none only with its dialog guard on: the same
@@ -331,6 +345,20 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 		return opsAgentDialog{State: dialogStateNone, Harness: identityHarness}
 	}
 	return opsAgentDialog{State: dialogStateNone, Harness: identityHarness}
+}
+
+// retainedGrokPrompt reports a Grok prompt marker whose relay is proven to
+// run. The relay removes its marker when the prompt closes, so the marker
+// still counts after the wake stops holding for it by age. Like
+// retainedPiDialog, this changes diagnosis, not the wake.
+func retainedGrokPrompt(entry wakeDialogEntry) bool {
+	var marker wakeDialogMarker
+	if entry.readErr != nil || json.Unmarshal(entry.raw, &marker) != nil ||
+		dialogHarnessName(marker.Harness) != harness.Grok || !dialogPromptMarker(marker) || marker.Host == nil {
+		return false
+	}
+	state, _ := launch.InspectHolder(*marker.Host)
+	return state == launch.LeaseValid
 }
 
 // markerPromptID returns the waiting marker's validated lowercase RFC 4122
