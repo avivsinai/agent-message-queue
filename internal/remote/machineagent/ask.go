@@ -114,7 +114,10 @@ type askRead struct {
 	retry   time.Time                     // after a read that skipped a root or a file: when to read again
 	waiting time.Time                     // when a step first found a changed mail folder that was not still
 	seats   map[string]thread.Participant // the seats whose requests owner holds
-	cache   *ownerask.Cache
+	follows []thread.Follow               // the follows with a result and the ended ones in the last read
+	// following is whether the last read holds a follow without a result yet.
+	following bool
+	cache     *ownerask.Cache
 }
 
 func (s *Agent) askLead() bool { return s.workerLead("ask", &s.asks.release) }
@@ -162,9 +165,14 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 		for _, root := range roots {
 			mailDirs = append(mailDirs, fsq.AgentInboxNew(root.Root, thread.HumanHandle), fsq.AgentInboxCur(root.Root, thread.HumanHandle), fsq.AgentOutboxSent(root.Root, thread.HumanHandle))
 		}
+		q, seen := s.asks.projects[base]
 		for _, root := range roots {
 			for _, handle := range root.Agents[1:] {
 				mailDirs = append(mailDirs, fsq.AgentInboxNew(root.Root, handle))
+				if q.following {
+					// A seat's answer to another agent is only in its sent mail.
+					mailDirs = append(mailDirs, fsq.AgentOutboxSent(root.Root, handle))
+				}
 			}
 		}
 		for _, t := range group {
@@ -172,7 +180,6 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 		}
 		p.watch = append(append(p.watch, mailDirs...), recordDirs...)
 		mail, records := askVersions(mailDirs, now), askVersions(recordDirs, now)
-		q, seen := s.asks.projects[base]
 		read := !seen || !maps.Equal(mail, q.mail) || mail == nil || !q.retry.IsZero() && !now.Before(q.retry)
 		if mail != nil {
 			q.waiting = time.Time{}
@@ -191,13 +198,15 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 			result := ownerask.Open(roots, now.Add(-thread.DefaultObligationMaxAge), q.cache)
 			s.asks.reads, s.asks.opened = s.asks.reads+1, s.asks.opened+result.Opened
 			q = askRead{mail: mail, owner: askOwned(result.Owner, seats), roots: roots, skipped: result.Skipped, lineage: result.Unresolved, seats: seats, cache: q.cache}
+			q.follows, q.following = askFollows(result)
 			if len(result.Skipped) > 0 {
 				q.retry = now.Add(sessionViewReconcile)
 			}
 		}
 		if read || records == nil || !maps.Equal(records, q.records) || retryRefused {
 			q.records = nil
-			if s.serveAsks(group, seats, q, now) {
+			asked, told := s.serveAsks(group, seats, q, now), s.serveFollows(group, q, now)
+			if asked && told {
 				q.records = records
 			}
 		}
