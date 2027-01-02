@@ -219,6 +219,10 @@ func FollowWriterSentMailbox(entry Entry, reductions ...*Reduction) FollowMailbo
 			return mailbox
 		}
 	}
+	if fields, present := parseFollowFields(entry); entry.ReplyTo == "" && present && (fields.subject != "" || fields.target != "") && len(entry.Occurrences) != 0 {
+		// A follow record and its copy for the owner are written in one queue root.
+		mailbox.Session = entry.Occurrences[0].Session
+	}
 	if entry.ReplyTo == "" && len(reductions) != 0 && reductions[0] != nil {
 		fields, present := parseFollowFields(entry)
 		if present && fields.target != "" {

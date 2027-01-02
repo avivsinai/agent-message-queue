@@ -157,6 +157,9 @@ func checkedFollowControls(roots []thread.ScanRoot, entries []thread.Entry, skip
 
 func followCoverage(roots []thread.ScanRoot, skipped []thread.Skipped) thread.FollowCoverage {
 	coverage := thread.FollowCoverage{}
+	// The base root contains the session roots: the deepest root owns a path.
+	roots = slices.Clone(roots)
+	slices.SortFunc(roots, func(a, b thread.ScanRoot) int { return len(b.Root) - len(a.Root) })
 	for _, gap := range skipped {
 		matched := false
 		for _, root := range roots {
