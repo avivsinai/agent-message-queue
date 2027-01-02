@@ -86,7 +86,10 @@ func race(ctx context.Context, direct []attempt, fallback attempt) (transport.Ca
 		case r := <-results:
 			running--
 			if r.err != nil {
-				failed = r.err
+				// What the peer lacks explains more than a later route.
+				if securityRefusal(failed) == nil {
+					failed = r.err
+				}
 				continue
 			}
 			cancel()

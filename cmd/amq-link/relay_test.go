@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -26,14 +27,12 @@ import (
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
-	"github.com/libp2p/go-libp2p/core/sec"
-	"github.com/libp2p/go-libp2p/p2p/muxer/yamux"
-	"github.com/libp2p/go-libp2p/p2p/net/upgrader"
+	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/proto"
-	"github.com/libp2p/go-libp2p/p2p/security/noise"
 	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
 	ma "github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
+	"github.com/multiformats/go-multistream"
 )
 
 // certificate returns a certificate for relay.test that signs itself, and its
@@ -374,6 +373,17 @@ func checkRelayTLS(t *testing.T, route *relayRoute) {
 		t.Fatal("expected relay TLS 1.2 handshake to be rejected, but it succeeded")
 	}
 
+	// It must reject a client with a classical key exchange only.
+	classical, err := tls.Dial("tcp", hostPort, &tls.Config{
+		CurvePreferences: []tls.CurveID{tls.X25519},
+		ServerName:       route.name,
+		RootCAs:          route.roots,
+	})
+	if err == nil {
+		_ = classical.Close()
+		t.Fatal("the relay accepted a client with X25519 only")
+	}
+
 	// Relay outer TLS negotiates TLS 1.3 + X25519MLKEM768.
 	tls13Conn, err := tls.Dial("tcp", hostPort, &tls.Config{
 		MinVersion: tls.VersionTLS13,
@@ -396,13 +406,11 @@ func checkRelayTLS(t *testing.T, route *relayRoute) {
 func TestRelayAndPeerTransportNegotiatePQC(t *testing.T) {
 	aKey, aID := transportIdentity(t)
 	bKey, bID := transportIdentity(t)
+	bindPeers(t, aID, bID)
 	_, route := testRelay(t, defaultRelayLimits(), aID, bID)
 
 	checkRelayTLS(t, route)
 
-	// Peer-to-peer libp2p security transport prefers /tls/1.0.0 (TLS 1.3 +
-	// Go's native X25519MLKEM768) over classical Noise on member->relay and
-	// end-to-end member<->member connections.
 	a := atRelay(t, aKey, route)
 	conns := a.node.swarm.ConnsToPeer(route.id)
 	if len(conns) == 0 {
@@ -412,60 +420,161 @@ func TestRelayAndPeerTransportNegotiatePQC(t *testing.T) {
 		t.Fatalf("member->relay security = %q, want %q", got, libp2ptls.ID)
 	}
 
-	// Rolling-upgrade compatibility: a legacy Noise-only peer still upgrades cleanly.
-	aOpen, err := newNode(aKey, nil, memberLimits(), 4*maxPerPeer)
+	// A circuit is encrypted from member to member with the same exchange.
+	atRelay(t, bKey, route)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	circuit, _, err := a.connect(ctx, bID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = aOpen.Close() })
-	bNoise, err := noise.New(noise.ID, bKey, []upgrader.StreamMuxer{{ID: yamux.ID, Muxer: yamux.DefaultTransport}})
+	defer func() { _ = circuit.Close() }()
+	if _, total, pqc, _ := a.node.sec.snapshot(nil); total != 2 || pqc != "verified" {
+		t.Fatalf("%d connections with post-quantum state %q, want 2 verified", total, pqc)
+	}
+}
+
+// olderPeer opens its side of conn like a peer with one security protocol, and
+// with X25519 alone if that is TLS. It dials the peer that it names.
+func olderPeer(ctx context.Context, conn net.Conn, key crypto.PrivKey, offers protocol.ID, dials peer.ID) error {
+	handshake := tls.Client
+	if dials != "" {
+		if err := multistream.SelectProtoOrFail(offers, conn); err != nil {
+			return err
+		}
+	} else {
+		handshake = tls.Server
+		mux := multistream.NewMultistreamMuxer[protocol.ID]()
+		mux.AddHandler(offers, nil)
+		if _, _, err := mux.Negotiate(conn); err != nil {
+			return err
+		}
+	}
+	identity, err := libp2ptls.NewIdentity(key)
+	if err != nil {
+		return err
+	}
+	config, _ := identity.ConfigForPeer(dials)
+	config.CurvePreferences = []tls.CurveID{tls.X25519}
+	return handshake(conn, config).HandshakeContext(ctx)
+}
+
+func TestPeerWithoutPostQuantumTLSIsRefusedWithTheReason(t *testing.T) {
+	key, id := transportIdentity(t)
+	oldKey, old := transportIdentity(t)
+	bindPeers(t, id, old)
+	_, route := testRelay(t, defaultRelayLimits(), id, old)
+	c := atRelay(t, key, route)
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	for _, test := range []struct {
+		name   string
+		offers protocol.ID
+		want   error
+	}{
+		{"only Noise", "/noise", errOldVersion},
+		{"only X25519", libp2ptls.ID, errClassicalTLS},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = listener.Close() }()
+			go func() {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				if olderPeer(ctx, conn, oldKey, test.offers, "") == nil {
+					_, _ = io.Copy(io.Discard, conn)
+				}
+			}()
+			// The old peer has no place at the relay. That later failure must
+			// not hide the reason.
+			c.apply(&member{relay: route, allowDirect: true, direct: map[peer.ID][]string{old: {listener.Addr().String()}}})
+			conn, _, err := c.connect(ctx, old)
+			if err == nil {
+				_ = conn.Close()
+			}
+			if got := reason(err); got != test.want.Error() {
+				t.Errorf("dialing it: %s, want %s", got, test.want)
+			}
+
+			near, far := net.Pipe()
+			addr := ma.StringCast("/ip4/127.0.0.1/tcp/1234")
+			scope, err := c.node.limits.OpenConnection(network.DirInbound, false, addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dialed := make(chan error, 1)
+			go func() {
+				dialed <- olderPeer(ctx, far, oldKey, test.offers, id)
+				_ = far.Close()
+			}()
+			conn, err = c.node.upgrader.Upgrade(ctx, nil, &pipeManetConn{near, addr}, network.DirInbound, "", scope)
+			if err == nil {
+				_ = conn.Close()
+				t.Fatal("accepted its connection")
+			}
+			theirs := <-dialed
+			if test.offers == libp2ptls.ID {
+				if got := reason(err); theirs != nil || got != test.want.Error() {
+					t.Errorf("accepting it: %s, want %s; its handshake: %v", got, test.want, theirs)
+				}
+			} else if !errors.Is(theirs, multistream.ErrNotSupported[protocol.ID]{}) {
+				t.Errorf("the offer of %s got %v", test.offers, theirs)
+			}
+		})
+	}
+}
+
+// A proxy that ends TLS in front of the relay can lack the key exchange.
+func TestRelayAddressWithoutPostQuantumTLSIsNamed(t *testing.T) {
+	key, _ := transportIdentity(t)
+	_, relay := transportIdentity(t)
+	cert, secret := certificate(t)
+	pair, err := tls.X509KeyPair(cert, secret)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bUpgrader, err := upgrader.New([]sec.SecureTransport{bNoise}, []upgrader.StreamMuxer{{ID: yamux.ID, Muxer: yamux.DefaultTransport}}, nil, aOpen.limits, nil)
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{pair}, CurvePreferences: []tls.CurveID{tls.X25519},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	c1, c2 := net.Pipe()
-	t.Cleanup(func() { _ = c1.Close(); _ = c2.Close() })
-	maddr := ma.StringCast("/ip4/127.0.0.1/tcp/1234")
-	outScope, err := aOpen.limits.OpenConnection(network.DirOutbound, false, maddr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(outScope.Done)
-	inScope, err := aOpen.limits.OpenConnection(network.DirInbound, false, maddr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(inScope.Done)
-	type upgradeRes struct {
-		sec string
-		err error
-	}
-	ch := make(chan upgradeRes, 1)
+	t.Cleanup(func() { _ = listener.Close() })
 	go func() {
-		conn, err := bUpgrader.Upgrade(t.Context(), nil, &pipeManetConn{c2, maddr}, network.DirOutbound, aID, outScope)
+		conn, err := listener.Accept()
 		if err != nil {
-			ch <- upgradeRes{err: err}
 			return
 		}
-		secID := string(conn.ConnState().Security)
+		_ = conn.(*tls.Conn).Handshake()
 		_ = conn.Close()
-		ch <- upgradeRes{sec: secID}
 	}()
-	inConn, err := aOpen.upgrader.Upgrade(t.Context(), nil, &pipeManetConn{c1, maddr}, network.DirInbound, "", inScope)
+	addr, err := manet.FromNetAddr(listener.Addr())
 	if err != nil {
-		t.Fatalf("inbound upgrade from legacy Noise peer failed: %v", err)
+		t.Fatal(err)
 	}
-	gotIn := inConn.ConnState().Security
-	_ = inConn.Close()
-	outRes := <-ch
-	if outRes.err != nil {
-		t.Fatalf("outbound upgrade from legacy Noise peer failed: %v", outRes.err)
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(cert)
+	n, err := newNode(key, nil, memberLimits(), 1)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if gotIn != noise.ID || outRes.sec != string(noise.ID) {
-		t.Fatalf("legacy Noise fallback security = (%q, %q), want %q", gotIn, outRes.sec, noise.ID)
+	t.Cleanup(func() { _ = n.Close() })
+	route := &relayRoute{id: relay, addr: addr.Encapsulate(ma.StringCast("/tls/ws")), name: "relay.test", roots: roots}
+	var dialer relayDialer
+	if err := dialer.use(n, route); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	_, err = dialer.Dial(ctx, route.addr, route.id)
+	if got, want := reason(err), "the server at the relay's address refused the TLS handshake; it must offer TLS 1.3 with X25519MLKEM768"; got != want {
+		t.Fatalf("%s, want %s", got, want)
 	}
 }
 

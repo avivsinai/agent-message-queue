@@ -49,7 +49,9 @@ tokens of another service on that server.
 Behind a proxy on the same computer, listen on the loopback address, such as
 `127.0.0.1:8443`. One address may then hold all `reservations`, because every
 member comes from that address. The proxy must limit new connections for each
-client, because the relay cannot see the client address.
+client, because the relay cannot see the client address. A proxy that ends TLS
+itself must use TLS 1.3 with `X25519MLKEM768` toward the members and toward the
+relay. A proxy that forwards TCP needs nothing.
 
 A circuit that reaches a limit is cut without a warning, and both adapters see
 a lost connection, never a clean end. Set `circuit_bytes` and `circuit_seconds`
@@ -133,5 +135,6 @@ member-to-member channel. `status` exits `0` when healthy and `6` when
 unhealthy or unknown. Missing, stale, malformed, or older-generation state
 files always fail closed with exit `6`. `--require-pqc` fails with exit `6`
 unless at least one live connection is present and every live connection
-negotiated post-quantum TLS 1.3 (any classical `X25519` or `/noise` connection
-fails the check without changing what the process accepts).
+negotiated post-quantum TLS 1.3. The process refuses every other connection, so
+the check fails on a classical `X25519` or `/noise` connection only while an
+`amq-link` from before that rule still runs.
