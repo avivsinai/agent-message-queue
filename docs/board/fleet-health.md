@@ -192,7 +192,9 @@ while dialog, model-error, and limit states retain their precedence.
   `todo` or `review_request`) while an unassigned ready bead waits to be claimed.
 - `ready_queue_low`: zero unassigned ready beads remain (with a healthy
   `beads` source) while at least one live seat sits idle with no active card
-  or open `todo` or `review_request`.
+  or open `todo` or `review_request`. The notice names only seats of the
+  observer's session and base-root seats. It is sent once, and again only
+  after an unassigned ready bead was there in between.
 - `merged_pr_open_bead` alerts the configured lead when a bead is still in
   progress more than ten minutes after a linked default-branch merge and has
   no open linked PR. The notice lists the candidate PRs so the lead can verify
