@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/dirwatch"
@@ -28,8 +29,10 @@ type ownerWatchLine struct {
 	Event    string           `json:"event"`
 	Open     int              `json:"open"`
 	Blocking int              `json:"blocking"`
+	Followed int              `json:"followed"`
 	Complete bool             `json:"complete"`
 	Request  *ownerRequestRow `json:"request,omitempty"`
+	Follows  []thread.Follow  `json:"follows"`
 	RootID   string           `json:"root_id,omitempty"`
 	ID       string           `json:"id,omitempty"`
 	At       time.Time        `json:"at,omitzero"`
@@ -44,8 +47,9 @@ func runOwnerWatch(args []string) error {
 	heartbeat := fs.Duration("heartbeat", time.Minute, "Print a heartbeat line with the counts this often")
 	usage := usageWithFlags(fs, "amq owner watch --json [--max-age <dur>] [--interval <dur>] [--recheck <dur>] [--heartbeat <dur>] [options]",
 		"Print what amq owner list --json prints, then a line for each change: opened, changed or",
-		"closed. It watches the owner's new and sent mail in each root, and computes the list after",
-		"a change and every --recheck. A phone answer is written only to the requester's inbox, so",
+		"closed, followed or heartbeat. It watches the owner's mail and live follow folders, then",
+		"computes the list after a change and every --recheck. Followed lines carry proved results.",
+		"A phone answer is written only to the requester's inbox, so",
 		"it closes its request at the next recheck. A request that is no longer read because its",
 		"root, a mail folder of it or its file could not be read is kept, not closed. When the list",
 		"cannot be computed, it keeps the last list and marks it incomplete. It stops when its",
@@ -75,7 +79,7 @@ func runOwnerWatch(args []string) error {
 // prints a new snapshot.
 func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interval, recheck, heartbeat time.Duration) error {
 	var watch *dirwatch.Watch
-	var watched []string
+	var watched, followDirs []string
 	warned, failing := false, false
 	stop := func() {
 		if watch != nil {
@@ -88,7 +92,7 @@ func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interva
 	// opened a new watch. Where the system has no folder watch, only the
 	// recheck finds a change.
 	rewatch := func() bool {
-		dirs := ownerWatchDirs(base)
+		dirs := ownerWatchDirs(base, followDirs)
 		if slices.Equal(dirs, watched) {
 			return false
 		}
@@ -107,9 +111,11 @@ func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interva
 	// list computes the list with its folders already watched. It also
 	// reports whether the folders changed during the computation, for
 	// example for a new session: a change there may not be in this list.
+	cache := &ownerask.Cache{}
 	list := func() (ownerRequestsResult, bool, error) {
 		rewatch()
-		result, err := ownerRequests(base, maxAge)
+		result, err := ownerRequests(base, maxAge, cache)
+		followDirs = result.followDirs
 		return result, rewatch(), err
 	}
 	result, moved, err := list()
@@ -123,7 +129,7 @@ func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interva
 	}{"snapshot", result}); err != nil {
 		return err
 	}
-	_, rows := ownerWatchDiff(nil, result)
+	_, rows, follows := ownerWatchDiff(nil, nil, result)
 	complete := result.Coverage.Complete
 	tick := time.NewTicker(ownerWatchLook)
 	defer tick.Stop()
@@ -179,12 +185,12 @@ func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interva
 				complete = false
 			} else {
 				failing, complete = false, next.Coverage.Complete
-				lines, rows = ownerWatchDiff(rows, next)
+				lines, rows, follows = ownerWatchDiff(rows, follows, next)
 			}
 		}
 		if now.Sub(beat) >= heartbeat {
 			beat = now
-			lines = append(lines, ownerWatchLine{Event: "heartbeat", Open: len(rows), Blocking: ownerWatchBlocking(rows), Complete: complete, At: now.UTC()})
+			lines = append(lines, ownerWatchLine{Event: "heartbeat", Open: len(rows), Blocking: ownerWatchBlocking(rows), Followed: len(follows), Follows: follows, Complete: complete, At: now.UTC()})
 		}
 		for _, line := range lines {
 			if err := enc.Encode(line); err != nil {
@@ -200,8 +206,13 @@ func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interva
 // earlier message it refers to, was not read: then it may still wait, so it is
 // kept and counted. A request whose earlier message is missing is decided by
 // the list.
-func ownerWatchDiff(rows map[[2]string]ownerRequestRow, result ownerRequestsResult) ([]ownerWatchLine, map[[2]string]ownerRequestRow) {
+func ownerWatchDiff(rows map[[2]string]ownerRequestRow, follows []thread.Follow, result ownerRequestsResult) ([]ownerWatchLine, map[[2]string]ownerRequestRow, []thread.Follow) {
 	var lines []ownerWatchLine
+	currentFollows := ownerask.RetainedFollowResults(result.followStates, follows, result.Coverage.Skipped)
+	followed := len(currentFollows)
+	if !reflect.DeepEqual(follows, currentFollows) {
+		lines = append(lines, ownerWatchLine{Event: "followed", Open: len(rows), Blocking: ownerWatchBlocking(rows), Followed: followed, Follows: currentFollows, Complete: result.Coverage.Complete})
+	}
 	open, blocking := len(rows), ownerWatchBlocking(rows)
 	// add appends the line for a request that goes from old to row, where
 	// nil is no request, with the counts after it.
@@ -218,7 +229,8 @@ func ownerWatchDiff(rows map[[2]string]ownerRequestRow, result ownerRequestsResu
 				blocking++
 			}
 		}
-		line.Open, line.Blocking, line.Complete = open, blocking, result.Coverage.Complete
+		line.Open, line.Blocking, line.Followed, line.Complete = open, blocking, followed, result.Coverage.Complete
+		line.Follows = currentFollows
 		lines = append(lines, line)
 	}
 	next := map[[2]string]ownerRequestRow{}
@@ -245,7 +257,7 @@ func ownerWatchDiff(rows map[[2]string]ownerRequestRow, result ownerRequestsResu
 		}
 		add(ownerWatchLine{Event: "closed", RootID: key[0], ID: key[1]}, &row, nil)
 	}
-	return lines, next
+	return lines, next, currentFollows
 }
 
 func ownerWatchBlocking(rows map[[2]string]ownerRequestRow) int {
@@ -265,7 +277,7 @@ func ownerWatchBlocking(rows map[[2]string]ownerRequestRow) int {
 // the root, which changes when the folder is made. A move to cur changes
 // nothing. When the base cannot be listed, it still lists the base root's
 // folders.
-func ownerWatchDirs(base string) []string {
+func ownerWatchDirs(base string, followDirs []string) []string {
 	// The folder watch does not follow a link, so it watches the folder that
 	// a base link points to.
 	if real, err := filepath.EvalSymlinks(base); err == nil {
@@ -294,5 +306,61 @@ func ownerWatchDirs(base string) []string {
 			}
 		}
 	}
+	for _, dir := range followDirs {
+		if !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
 	return dirs
+}
+
+// ownerFollowWatchDirs names where a live follow's result or end can appear.
+// Request results can be written by any recipient and received by the
+// requester, in the sessions that hold the request or its routed recipient.
+// The watch reuses the same owner scan as the request list.
+func ownerFollowWatchDirs(found ownerask.Result, roots []thread.ScanRoot) []string {
+	rootOf := map[string]string{}
+	for _, root := range roots {
+		rootOf[root.Session] = root.Root
+	}
+	dirs := []string{}
+	add := func(session, dir string) {
+		root := rootOf[session]
+		if root == "" {
+			return
+		}
+		for dir != root && !dirExists(dir) {
+			dir = filepath.Dir(dir)
+		}
+		dirs = append(dirs, dir)
+	}
+	for _, follow := range found.Follows {
+		if follow.State != thread.FollowFollowing && follow.State != thread.FollowCannotTell {
+			continue
+		}
+		writer := thread.FollowWriterSentMailbox(follow.Record)
+		add(writer.Session, fsq.AgentOutboxSent(rootOf[writer.Session], follow.Record.From))
+		for _, entry := range found.Entries {
+			if entry.ID != follow.Target {
+				continue
+			}
+			for _, occurrence := range entry.Occurrences {
+				if entry.From != thread.HumanHandle {
+					add(occurrence.Session, fsq.AgentInboxNew(rootOf[occurrence.Session], entry.From))
+				}
+				for _, recipient := range entry.To {
+					handle, routedSession, routed := strings.Cut(recipient, "@")
+					session := occurrence.Session
+					if routed {
+						session = routedSession
+					}
+					if handle != "" && handle != thread.HumanHandle {
+						add(session, fsq.AgentOutboxSent(rootOf[session], handle))
+					}
+				}
+			}
+		}
+	}
+	slices.Sort(dirs)
+	return slices.Compact(dirs)
 }
