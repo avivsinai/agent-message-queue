@@ -467,7 +467,7 @@ func TestTeamNewConfirmationPromptAndPreviewNameAuthority(t *testing.T) {
 
 func TestTeamNewCorruptBoardConfigReturnsReadError(t *testing.T) {
 	for _, test := range []struct{ name, raw, want string }{
-		{name: "file", raw: "{", want: "using defaults"},
+		{name: "file", raw: "{", want: "board auto-start is off; fix the user file"},
 		{name: "team section", raw: `{"team":7}`, want: "team configuration is invalid"},
 		{name: "root entry", raw: `{"team":{"roots":[{"name":"alpha","project_root":"relative"}]}}`, want: "team configuration is invalid"},
 	} {

@@ -4,6 +4,33 @@
 
 ## Serve and login service
 
+On macOS, `amq-board open [--session NAME]` reuses a verified live serve for
+the resolved store. If none is live, it installs and starts the login service
+pair, then waits up to ten seconds after installation for the serve record.
+With no live board and no macOS login session, it only writes the service for
+the next login, prints that it starts at the next login, skips the ten-second
+wait, prints no address, and exits successfully. Otherwise, it opens the page
+in Google Chrome. If Chrome fails, it tries the default browser. Browser
+launches require the current user to own the macOS console and neither SSH nor
+CI markers to be present. `SSH_CONNECTION`, `SSH_TTY`, and `CI` suppress the
+browser. A missing or different `/dev/console` owner, or a console stat
+failure, also suppresses it. With a login session but no desktop, the command
+still reuses or starts the service, prints only the tokenless
+`scheme://host:port` board address, opens no browser, and exits successfully.
+Each browser attempt has its own five-second timeout. Browser scripts receive
+the token URL on standard input. The URL never appears in their process
+arguments or command output.
+
+Set `{"open":{"enabled":false}}` in the user file `~/.amq/board.json` to
+switch off coordinator board auto-start. The default is `true`. A refused
+user file or an `open` value other than an object with only a boolean
+`enabled` key disables auto-start and prints a warning. When disabled,
+`amq-board open` starts nothing, opens nothing, prints a disabled notice, and
+exits successfully. The coordinator still runs the same command. The command
+alone checks this setting. This setting does not stop an already running
+board. The board keeps running after the coordinator ends. Run `amq-board
+service uninstall` to stop the board and its watcher.
+
 `amq-board serve` follows `pane.json` on its existing polls. The page
 has one STALE banner; an old loaded page stays old between polls. No
 poll reads a source or retries a failed provider.
@@ -156,6 +183,8 @@ directory first and duplicate directories removed. Reinstalling refreshes it.
 `--serve` installs a second unit running `amq-board serve` with the same
 working directory and session. A plain reinstall refreshes an existing
 second unit without enabling a missing one; only `--serve=false` removes it.
+`amq-board open` always requests `--serve=true`, so it re-adds the page
+service after `amq-board service install --serve=false`.
 Uninstall removes both units. Each process
 start chooses a new token, and a new loopback port unless `--port` fixes it.
 `--port` and `--proxy-origin` need `--serve`, and a plain reinstall keeps

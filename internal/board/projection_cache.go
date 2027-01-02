@@ -41,6 +41,7 @@ func projectionConfig(cfg FileConfig) FileConfig {
 		cfg.Usage.Hosts = append(cfg.Usage.Hosts, usage.Host{Name: host.Name})
 	}
 	cfg.RejectedKeys, cfg.Deprecations, cfg.ReadFailed = nil, nil, false
+	cfg.Board.Open = OpenSettings{}
 	return cfg
 }
 

@@ -1,5 +1,8 @@
 {
   "reviewed_derived_fields": [
+    "rawConfig.Open",
+    "rawOpen.Enabled",
+    "Config.Open",
     "pageModel.Collector",
     "ProjectPane.AnswerHoldMS",
     "Snapshot.Input.Config.AnswerHold",

@@ -48,6 +48,7 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board sync [--metrics-out FILE] [--init] [--watch] [--session NAME] [--as OBSERVER [--notify HANDLES]]
        amq-board passkey add|list|remove|status
        amq-board serve
+       amq-board open [--session NAME]
        amq-board check [--json]
        amq-board recover [--yes] [--json]
        amq-board service install [--metrics-out FILE] [--session NAME] [--as OBSERVER [--notify HANDLES]] [--serve[=<bool>] [--port N] [--proxy-origin ORIGIN]] [--json]

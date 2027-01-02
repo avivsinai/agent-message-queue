@@ -125,6 +125,21 @@ A new hub folder's declaration sets `recover_exited_seats`, so a later
 amq launch --session office
 ```
 
+On macOS, the coordinator runs `amq-board open` at every start and resume.
+This reuses a live board for the hub or installs and starts its login service,
+then opens the page in Google Chrome or the default browser. With no live
+board and no macOS login session, it writes the service for the next login,
+prints that it starts at the next login, prints no address, and opens no
+browser. With a login session but no desktop, or under SSH or CI, it prints a
+tokenless board address and opens no browser. A failure does not stop the
+coordinator start.
+
+Set `{"open":{"enabled":false}}` in `~/.amq/board.json` to switch off board
+auto-start. The coordinator keeps the same step. `amq-board open` checks the
+setting and then starts nothing and opens nothing. The board keeps running
+after the coordinator ends. Run `amq-board service uninstall` to stop an
+already running board and its watcher.
+
 ## 3. Create each team (owner terminal)
 
 Run this in the hub folder, with the path of the repository:

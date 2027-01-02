@@ -71,8 +71,8 @@ func sameLiveProcess(pid int, start string) bool {
 	return start != "" && processStart(pid) == start
 }
 
-// proxiedServes returns the running boards that have a private HTTPS address.
-func proxiedServes() ([]serveRecord, error) {
+// liveServes returns every sealed record whose exact process is still running.
+func liveServes() ([]serveRecord, error) {
 	home, err := amqhome.Dir()
 	if err != nil {
 		return nil, err
@@ -85,11 +85,23 @@ func proxiedServes() ([]serveRecord, error) {
 	var running []serveRecord
 	for _, path := range paths {
 		record, ok := readServeRecord(path)
-		if ok && record.ProxyOrigin != "" && path == filepath.Join(dir, ownServeFile(record.PID)) && sameLiveProcess(record.PID, record.ProcessStart) {
+		if ok && path == filepath.Join(dir, ownServeFile(record.PID)) && sameLiveProcess(record.PID, record.ProcessStart) {
 			running = append(running, record)
 		}
 	}
 	return running, nil
+}
+
+// proxiedServes returns the running boards that have a private HTTPS address.
+func proxiedServes() ([]serveRecord, error) {
+	running, err := liveServes()
+	var proxied []serveRecord
+	for _, record := range running {
+		if record.ProxyOrigin != "" {
+			proxied = append(proxied, record)
+		}
+	}
+	return proxied, err
 }
 
 // proxyAddresses returns each private HTTPS address of the running boards once.
