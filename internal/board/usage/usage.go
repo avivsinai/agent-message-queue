@@ -274,6 +274,9 @@ type Limit struct {
 	AsOf     time.Time  `json:"as_of,omitzero"`
 	Source   string     `json:"source"`
 	Reason   string     `json:"reason,omitempty"`
+	// Since is set only on an unknown limit whose harness did report, without
+	// numbers: the first report of that unbroken run.
+	Since time.Time `json:"since,omitzero"`
 	// Bucket names the metered bucket when it is not the account's main one.
 	Bucket string `json:"bucket,omitempty"`
 	// UsedPercent and WindowMinutes describe a plan window as reported.
