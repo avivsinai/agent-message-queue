@@ -4,8 +4,11 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
+	"slices"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/connmgr"
@@ -24,7 +27,6 @@ import (
 	"github.com/libp2p/go-libp2p/p2p/muxer/yamux"
 	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 	"github.com/libp2p/go-libp2p/p2p/net/upgrader"
-	"github.com/libp2p/go-libp2p/p2p/security/noise"
 	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
 	ma "github.com/multiformats/go-multiaddr"
 	"github.com/multiformats/go-multistream"
@@ -38,6 +40,55 @@ const (
 	// carries 40 MB/s at 100 ms.
 	streamWindow = 4 << 20
 )
+
+var (
+	errOldVersion   = errors.New("the other computer uses an amq version before 0.322.0; upgrade it")
+	errClassicalTLS = errors.New("the connection did not get the post-quantum key exchange X25519MLKEM768; both computers need amq 0.322.0 or later with the default TLS settings")
+)
+
+// postQuantumOnly refuses every connection without TLS 1.3 and X25519MLKEM768.
+// The library gives no way to set the key exchanges of its TLS, so the check
+// follows the handshake, before any other byte is sent or used.
+type postQuantumOnly struct{ sec.SecureTransport }
+
+func (t postQuantumOnly) SecureInbound(ctx context.Context, insecure net.Conn, p peer.ID) (sec.SecureConn, error) {
+	conn, err := t.SecureTransport.SecureInbound(ctx, insecure, p)
+	if err != nil {
+		return nil, err
+	}
+	return requirePostQuantum(insecure, conn)
+}
+
+func (t postQuantumOnly) SecureOutbound(ctx context.Context, insecure net.Conn, p peer.ID) (sec.SecureConn, error) {
+	conn, err := t.SecureTransport.SecureOutbound(ctx, insecure, p)
+	if err != nil {
+		return nil, err
+	}
+	return requirePostQuantum(insecure, conn)
+}
+
+func requirePostQuantum(insecure net.Conn, conn sec.SecureConn) (sec.SecureConn, error) {
+	if c, ok := conn.(interface{ ConnectionState() tls.ConnectionState }); ok {
+		if state := c.ConnectionState(); state.Version == tls.VersionTLS13 && state.CurveID == tls.X25519MLKEM768 {
+			return conn, nil
+		}
+	}
+	_ = insecure.Close()
+	return nil, errClassicalTLS
+}
+
+// securityRefusal tells why the other side cannot have a connection with
+// post-quantum TLS, or returns nil if err has another cause.
+func securityRefusal(err error) error {
+	if errors.Is(err, errClassicalTLS) {
+		return errClassicalTLS
+	}
+	// A side without the TLS protocol has Noise only.
+	if none, ok := errors.AsType[multistream.ErrNotSupported[protocol.ID]](err); ok && slices.Contains(none.Protos, libp2ptls.ID) {
+		return errOldVersion
+	}
+	return nil
+}
 
 // node is one libp2p endpoint with nothing that finds or tells addresses: the
 // blank host has no identify, no hole punching, no port mapping and no
@@ -109,20 +160,12 @@ func newNode(key crypto.PrivKey, gate connmgr.ConnectionGater, limits rcmgr.Part
 	mux := *yamux.DefaultTransport
 	mux.MaxStreamWindowSize = streamWindow
 	muxers := []upgrader.StreamMuxer{{ID: yamux.ID, Muxer: &mux}}
-	// Prefer libp2p TLS 1.3 (Go's crypto/tls negotiates hybrid X25519MLKEM768
-	// post-quantum key exchange by default) ahead of classical Noise so paired
-	// peers get end-to-end PQ confidentiality while keeping rolling-upgrade
-	// compatibility with Noise-only peers.
 	tlsSec, err := libp2ptls.New(libp2ptls.ID, key, muxers)
 	if err != nil {
 		return nil, err
 	}
-	noiseSec, err := noise.New(noise.ID, key, muxers)
-	if err != nil {
-		return nil, err
-	}
 	tracker := newSecTracker()
-	up, err := upgrader.New([]sec.SecureTransport{tracker.wrap(tlsSec), tracker.wrap(noiseSec)}, muxers, nil, manager, gate, upgrader.WithAcceptTimeout(openLimit))
+	up, err := upgrader.New([]sec.SecureTransport{tracker.wrap(postQuantumOnly{tlsSec})}, muxers, nil, manager, gate, upgrader.WithAcceptTimeout(openLimit))
 	if err != nil {
 		return nil, err
 	}

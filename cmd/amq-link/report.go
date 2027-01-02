@@ -49,6 +49,7 @@ func reason(err error) string {
 	var noName *net.DNSError
 	var notTLS tls.RecordHeaderError
 	var proxy proxyError
+	var alert *net.OpError
 	if err == nil {
 		return "ok"
 	}
@@ -63,6 +64,9 @@ func reason(err error) string {
 			return known.Error()
 		}
 	}
+	if refused := securityRefusal(err); refused != nil {
+		return refused.Error()
+	}
 	switch {
 	case errors.Is(err, websocket.ErrBadHandshake):
 		return "the WebSocket upgrade was refused (bad handshake)"
@@ -72,6 +76,10 @@ func reason(err error) string {
 		return "the TLS certificate is not trusted for the configured name"
 	case errors.As(err, &notTLS):
 		return "the server does not speak TLS"
+	case errors.As(err, &alert) && alert.Op == "remote error" && alert.Err.Error() == "tls: handshake failure":
+		// The inner TLS accepts every key exchange until its check, so only
+		// the relay's address can answer this.
+		return "the server at the relay's address refused the TLS handshake; it must offer TLS 1.3 with X25519MLKEM768"
 	case errors.As(err, &noName):
 		return "the host name does not resolve"
 	case errors.Is(err, syscall.ECONNREFUSED):
