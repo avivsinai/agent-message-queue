@@ -121,7 +121,7 @@ func Follows(reduction *Reduction, entries []Entry, controls map[string]FollowCo
 				continue
 			}
 			follow := Follow{Record: control.Entry, Target: fields.target, State: FollowFollowing}
-			if control.Proof != ProofOK || !fields.valid || !validControlEnvelope(control.Entry) || control.Entry.To[0] != HumanHandle || !writerSent(control.Entry, reduction) ||
+			if control.Proof != ProofOK || !fields.valid || !validControlEnvelope(control.Entry) || control.Entry.To[0] != HumanHandle || !writerSent(control.Entry) ||
 				(fields.target != "" && fields.subject != "") {
 				follow.State = FollowCannotTell
 				follow.Reason = "follow record or proof is not valid"
@@ -134,7 +134,7 @@ func Follows(reduction *Reduction, entries []Entry, controls map[string]FollowCo
 				continue
 			}
 			followID := control.Entry.Refs[len(control.Entry.Refs)-1]
-			if control.Proof != ProofOK || !writerSent(control.Entry, reduction) {
+			if control.Proof != ProofOK || !writerSent(control.Entry) {
 				unknownResults[followID] = append(unknownResults[followID], control)
 				continue
 			}
@@ -208,8 +208,10 @@ func validEndRecipient(record, end Entry) bool {
 }
 
 // FollowWriterSentMailbox identifies the writer's own sent folder. Reply
-// routing names the session; otherwise an existing writer-owned copy does.
-func FollowWriterSentMailbox(entry Entry, reductions ...*Reduction) FollowMailbox {
+// routing names the session. Without it the writer's copy and the recipient's
+// copy are in one queue root, so any remaining copy names the session, also
+// when the sent folder could not be read.
+func FollowWriterSentMailbox(entry Entry) FollowMailbox {
 	mailbox := FollowMailbox{Agent: entry.From, Dir: fsq.MailboxOutboxSent}
 	_, replySession, _ := strings.Cut(entry.ReplyTo, "@")
 	mailbox.Session = replySession
@@ -219,60 +221,14 @@ func FollowWriterSentMailbox(entry Entry, reductions ...*Reduction) FollowMailbo
 			return mailbox
 		}
 	}
-	if fields, present := parseFollowFields(entry); entry.ReplyTo == "" && present && (fields.subject != "" || fields.target != "") && len(entry.Occurrences) != 0 {
-		// A follow record and its copy for the owner are written in one queue root.
+	if entry.ReplyTo == "" && len(entry.Occurrences) != 0 {
 		mailbox.Session = entry.Occurrences[0].Session
-	}
-	if entry.ReplyTo == "" && len(reductions) != 0 && reductions[0] != nil {
-		fields, present := parseFollowFields(entry)
-		if present && fields.target != "" {
-			reduction := reductions[0]
-			byID := make(map[string]*Entry, len(reduction.records))
-			for id, record := range reduction.records {
-				byID[id] = record.entry
-			}
-			target := fields.target
-			seen := map[string]bool{}
-			for target != "" && !seen[target] {
-				seen[target] = true
-				replacement, conflict := requestReplacement(requestParts(reduction, byID, target), byID)
-				if conflict || replacement == "" {
-					break
-				}
-				target = replacement
-			}
-			sessions := map[string]bool{}
-			for _, part := range requestParts(reduction, byID, target) {
-				if part.opener == nil {
-					continue
-				}
-				for _, occurrence := range part.opener.Occurrences {
-					if part.opener.From == entry.From {
-						sessions[occurrence.Session] = true
-					}
-					for _, recipient := range part.opener.To {
-						handle, session, routed := strings.Cut(recipient, "@")
-						if handle == entry.From {
-							if !routed || session == "" {
-								session = occurrence.Session
-							}
-							sessions[session] = true
-						}
-					}
-				}
-			}
-			if len(sessions) == 1 {
-				for session := range sessions {
-					mailbox.Session = session
-				}
-			}
-		}
 	}
 	return mailbox
 }
 
-func writerSent(entry Entry, reductions ...*Reduction) bool {
-	sender := FollowWriterSentMailbox(entry, reductions...)
+func writerSent(entry Entry) bool {
+	sender := FollowWriterSentMailbox(entry)
 	return slices.ContainsFunc(entry.Occurrences, func(copy Occurrence) bool {
 		return copy.Dir == fsq.MailboxOutboxSent && copy.Agent == sender.Agent && copy.Session == sender.Session
 	})
@@ -452,8 +408,12 @@ func requestReplacement(parts []requestPart, byID map[string]*Entry) (string, bo
 }
 
 func followCoverageGap(reduction *Reduction, record Entry, target string, parts []requestPart, coverage FollowCoverage) bool {
-	controlMailbox := FollowWriterSentMailbox(record, reduction)
-	mailboxes := map[FollowMailbox]bool{controlMailbox: true}
+	controlMailbox := FollowWriterSentMailbox(record)
+	mailboxes := map[FollowMailbox]bool{
+		controlMailbox: true,
+		// The owner ends a follow in the queue root of its writer.
+		{Session: controlMailbox.Session, Agent: HumanHandle, Dir: fsq.MailboxOutboxSent}: true,
+	}
 	controlFiles := map[string]bool{}
 	for _, copy := range record.Occurrences {
 		if copy.Session == controlMailbox.Session && copy.Agent == controlMailbox.Agent && copy.Dir == fsq.MailboxOutboxSent {
