@@ -265,7 +265,7 @@ func TestTeamCreateSchemaOnePlanMatchesReleasedGoldenExceptRecovery(t *testing.T
 	if !plan.Fleet.RecoverExitedSeats || !bytes.Contains(plan.FleetData, []byte(`"recover_exited_seats": true`)) {
 		t.Fatalf("new schema-1 plan did not enable recovery: %+v", plan.Fleet)
 	}
-	plan.Fleet, plan.FleetData, err = legacyTeamFleet(fixture.request, repository)
+	plan.Fleet, plan.FleetData, err = teamFleetForm(fixture.request, repository, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

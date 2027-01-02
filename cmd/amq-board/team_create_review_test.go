@@ -277,6 +277,23 @@ func TestTeamCreateAdoptsSameNameReleasedDeclaration(t *testing.T) {
 	}
 }
 
+// Review finding: a team over a same-name declaration replaced a role that a
+// person had set there, and the preview did not name the change.
+func TestTeamCreateRefusesSameNameDeclarationWithOtherRole(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	_, released := teamDeclarationFixture(t, f.project, f.plan.Fleet, true, true)
+	edited := bytes.Replace(released, []byte(`"launch_role": "lead"`), []byte(`"launch_role": "reviewer"`), 1)
+	if bytes.Equal(edited, released) {
+		t.Fatal("fixture has no lead role")
+	}
+	if err := os.WriteFile(filepath.Join(f.project, ".amq", "launch.json"), edited, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := makeTeamCreatePlan(f.request, f.plan.Repository, f.store, f.env.Now()); err == nil || !strings.Contains(err.Error(), "differs from the requested team") {
+		t.Fatalf("plan over another saved role = %v, want a refusal", err)
+	}
+}
+
 func TestTeamCreateAdoptsSameNameSchema2ConsultantDeclaration(t *testing.T) {
 	for _, recoverExited := range []bool{false, true} {
 		// Review finding: derived consultant roles hid the released no-role encoding.

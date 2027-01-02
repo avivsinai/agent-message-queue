@@ -247,15 +247,6 @@ func teamFleetForm(request board.TeamCreateRequest, repository board.TeamReposit
 	return teamFleetEncoding(request, repository, recoverExited, saveRoles)
 }
 
-func teamFleetWithoutLaunchRoles(request board.TeamCreateRequest, repository board.TeamRepository, recoverExited bool) (internallaunch.ProjectConfig, []byte, error) {
-	return teamFleetForm(request, repository, recoverExited, false)
-}
-
-// legacyTeamFleet reconstructs byte-identical declarations without recovery or saved seat roles.
-func legacyTeamFleet(request board.TeamCreateRequest, repository board.TeamRepository) (internallaunch.ProjectConfig, []byte, error) {
-	return teamFleetWithoutLaunchRoles(request, repository, false)
-}
-
 func teamFleetEncoding(request board.TeamCreateRequest, repository board.TeamRepository, recoverExited, saveRoles bool) (internallaunch.ProjectConfig, []byte, error) {
 	leadModel := repository.LeadModel()
 	if leadModel == "" {
@@ -320,14 +311,17 @@ func teamDeclarationCheck(root string, request board.TeamCreateRequest, fleet in
 		noRoles = noRoles && (agent.LaunchRole == "" || agent.LaunchRole == "consultant")
 	}
 	declaration.RecoverExitedSeats = fleet.RecoverExitedSeats
-	clearLaunchRoles := func(config *internallaunch.ProjectConfig) {
-		config.Agents = slices.Clone(config.Agents)
-		for i := range config.Agents {
-			config.Agents[i].LaunchRole = ""
+	if noRoles {
+		// A released declaration without roles is the same team. A declaration
+		// that sets roles must set the ones of this team: setup would replace
+		// any other value.
+		for _, config := range []*internallaunch.ProjectConfig{&declaration, &fleet} {
+			config.Agents = slices.Clone(config.Agents)
+			for i := range config.Agents {
+				config.Agents[i].LaunchRole = ""
+			}
 		}
 	}
-	clearLaunchRoles(&declaration)
-	clearLaunchRoles(&fleet)
 	if !reflect.DeepEqual(declaration, fleet) {
 		return false, false, false, errors.New("the existing same-name declaration differs from the requested team")
 	}
@@ -556,26 +550,21 @@ func decodeTeamCreatePlan(raw json.RawMessage, request board.TeamCreateRequest, 
 	if plan.repositoryFolderChanged() {
 		return plan, fmt.Errorf("the repository folder changed after this team action started: %s is missing or is another folder now; put the original folder back there, then resume again", board.Clean(plan.Repository.ProjectRoot))
 	}
-	fleet, data, err := teamFleet(request, plan.Repository)
-	if err == nil && !bytes.Equal(data, plan.FleetData) {
-		fleet, data, err = teamFleetWithoutLaunchRoles(request, plan.Repository, true)
-		if err == nil && bytes.Equal(data, plan.FleetData) {
-			log.Printf("team create: resumed declaration without launch roles")
+	// A saved action keeps the declaration form that it started with, with or
+	// without recovery and saved roles. A resume never rewrites the bytes.
+	var fleet internallaunch.ProjectConfig
+	matched := false
+	for _, form := range []struct{ recoverExited, saveRoles bool }{{true, true}, {true, false}, {false, true}, {false, false}} {
+		candidate, data, err := teamFleetForm(request, plan.Repository, form.recoverExited, form.saveRoles)
+		if err != nil {
+			break
+		}
+		if bytes.Equal(data, plan.FleetData) {
+			fleet, matched = candidate, true
+			break
 		}
 	}
-	if err == nil && !bytes.Equal(data, plan.FleetData) {
-		fleet, data, err = teamFleetForm(request, plan.Repository, false, true)
-		if err == nil && bytes.Equal(data, plan.FleetData) {
-			log.Printf("team create: resumed role declaration without recovery")
-		}
-	}
-	if err == nil && !bytes.Equal(data, plan.FleetData) {
-		fleet, data, err = legacyTeamFleet(request, plan.Repository)
-		if err == nil && bytes.Equal(data, plan.FleetData) {
-			log.Printf("team create: resumed omitted-false declaration")
-		}
-	}
-	if err != nil || !bytes.Equal(data, plan.FleetData) {
+	if !matched {
 		return plan, errors.New("team progress declaration is invalid")
 	}
 	plan.Fleet = fleet
