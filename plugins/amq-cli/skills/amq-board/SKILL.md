@@ -61,6 +61,11 @@ seat is ready, that signed approval also saves ordinary launch trust for the
 unchanged team declaration, so a later resume needs no second approval. A
 changed declaration, failed dry run, or failed trust write leaves startup
 complete and shows a warning instead of saving trust.
+An existing team can request pre-start approval with `amq launch --session
+NAME --ask-owner`. This creates or reuses a signed Inbox card without starting
+seats or saving trust. Its passkey Approve runs ordinary launch with the exact
+approved digest; drift, Decline, expiry, AMQ-path mismatch and answered replay
+start nothing.
 The requester can withdraw its own open request with `--withdraw A-...`.
 A value or folder name with a control
 character other than newline and tab is refused. After launch and a fresh

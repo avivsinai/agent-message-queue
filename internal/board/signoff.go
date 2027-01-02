@@ -378,9 +378,10 @@ func decodeSignoff(w http.ResponseWriter, r *http.Request, invalid string) (sign
 		if wire.Item == "" || wire.Option == "" || wire.Text != "" || !validSHA256Digest(wire.Expect) {
 			return signoffWire{}, invalid
 		}
-	case ActionTeamCreate:
-		if !validOwnerActionID(wire.ActionID) || wire.Item != wire.ActionID ||
-			wire.Option != TeamRequestApprove && wire.Option != TeamRequestDecline && wire.Option != TeamRequestCheckAgain || wire.Text != "" || !validSHA256Digest(wire.Expect) {
+	case ActionTeamCreate, ActionTeamLaunch:
+		if !validOwnerActionID(wire.ActionID) || wire.Item != wire.ActionID || wire.Text != "" || !validSHA256Digest(wire.Expect) ||
+			wire.Action == ActionTeamCreate && wire.Option != TeamRequestApprove && wire.Option != TeamRequestDecline && wire.Option != TeamRequestCheckAgain ||
+			wire.Action == ActionTeamLaunch && wire.Option != TeamRequestApprove && wire.Option != TeamRequestDecline {
 			return signoffWire{}, invalid
 		}
 	default:
@@ -474,7 +475,7 @@ func writeSignoffResult(w http.ResponseWriter, status int, result AnswerResult) 
 }
 
 func (l *Live) signoffDigest(ctx context.Context, q AnswerRequest) (DialogSignoffBinding, error) {
-	if q.Action == ActionTeamCreate {
+	if q.Action == ActionTeamCreate || q.Action == ActionTeamLaunch {
 		if l.TeamCreateDigest == nil {
 			return DialogSignoffBinding{}, errors.New("team request signoff is unavailable")
 		}

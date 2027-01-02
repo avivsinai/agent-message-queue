@@ -45,6 +45,20 @@ team declaration still matches the approved bytes. Its dry run and trust write
 must both succeed; otherwise the started team remains available, the board
 shows a warning, and resume still requires normal launch confirmation.
 
+To approve a launch before starting it, run `amq launch --session NAME
+--ask-owner` (add `--on-live keep` when the approved launch may retain live
+seats). This command starts nothing and writes no launch trust. It prints only
+the Inbox request ID and reuses an identical open request. An already trusted
+plan, a live seat under the default refuse policy, or any non-trust validation
+failure creates no request. The passkey card contains the same complete
+authority, instruction, declaration and plan text as the terminal trust
+question. Approve runs the ordinary `amq launch --session NAME --trust-digest
+DIGEST --json` path from the project. That owner-only flag requires `--json`,
+approves no other digest, and still refuses declaration drift before the first
+seat. Decline, expiry, an AMQ executable mismatch, and a repeated answered card
+start nothing. A launch whose result is uncertain is not retried by another
+answer; inspect the team first.
+
 
 A session normally qualifies when its binding records a different boot UUID
 on this host. With `--same-boot`, an open binding from the current boot also

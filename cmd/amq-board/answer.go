@@ -63,6 +63,8 @@ func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.Su
 			}
 			if q.Action == board.ActionTeamCreate {
 				result = submitTeamRequestAnswer(ctx, store, env, state, q, launchapi.PrepareDetailed, launchapi.Apply, nil, versionMatches)
+			} else if q.Action == board.ActionTeamLaunch {
+				result = submitTeamLaunchAnswer(ctx, store, env, q)
 			} else {
 				result = submitAnswer(ctx, store, env, state, q, versionMatches)
 			}

@@ -53,9 +53,23 @@ func teamRequestInbox(s Snapshot, now time.Time) (items []OwnerItem, answered []
 				item.Summary = teamRequestTrustLine(*request)
 				item.Notes = teamRequestTrustNotes(*request)
 			}
+			if request.Launch != nil {
+				item.Title = "Launch team " + request.Launch.Session
+				item.Summary = "Approve only this exact launch. The server checks the plan again before starting seats."
+				item.Body = request.Launch.Question
+				item.Options = []OwnerOption{
+					{Label: TeamRequestApprove, Effect: format.DecisionEffectAllow, Summary: "Start this exact team launch."},
+					{Label: TeamRequestDecline, Effect: format.DecisionEffectDeny, Summary: "Decline the request. Start no seats and save no trust."},
+				}
+			}
 			if teamRequestPending(record) {
 				item.ReplyBy = &request.ExpiresAt
 				item.teamRequestPrevious = priorTeamRequestDenial(records, record)
+			} else if request.Launch != nil {
+				item.Title = "Team launch " + request.Launch.Session + " — start outcome not confirmed"
+				item.Summary = "The launch may already have run. Do not approve or start it again from this card."
+				item.NoAnswer = "Inspect the session in the owner terminal. This card never executes a second launch."
+				item.Options = nil
 			} else if record.State == TeamRequestLaunchPrepared || record.State == TeamRequestStarting {
 				item.Title = "Team request " + request.Request.Name + " — Approved, start not confirmed"
 				if record.State == TeamRequestStarting {
@@ -77,9 +91,13 @@ func teamRequestInbox(s Snapshot, now time.Time) (items []OwnerItem, answered []
 			continue
 		}
 		if record.Terminal {
+			title := "Team request: " + request.Request.Name
+			if request.Launch != nil {
+				title = "Team launch: " + request.Launch.Session
+			}
 			answered = append(answered, AnsweredItem{
 				ID:     "team-request/" + record.ActionID,
-				Title:  "Team request: " + request.Request.Name,
+				Title:  title,
 				From:   ownerFromLabel(Participant{Session: request.Requester.Session, Handle: request.Requester.Handle}),
 				Answer: teamRequestOutcomeWords(record), AnsweredAt: teamRequestCreated(record), journalOnly: true,
 			})
@@ -142,6 +160,9 @@ func priorTeamRequestDenial(records []OwnerActionRecord, current OwnerActionReco
 func teamRequestOutcomeWords(record OwnerActionRecord) string {
 	if record.TeamRequest == nil {
 		return "Team request completed."
+	}
+	if record.TeamRequest.Launch != nil {
+		return teamLaunchOutcomeWords(record)
 	}
 	outcome := record.Result.Outcome
 	if (outcome == "" || outcome == "done") && record.State == "complete" {
@@ -236,6 +257,38 @@ func (s Snapshot) readTeamRequestRecords() (records []OwnerActionRecord, retErr 
 // Keep the public request encoding checked at the projection boundary. This
 // also prevents an invalid raw value from becoming a misleading exact-plan
 // details block if the journal was written by an older development build.
+func teamLaunchOutcomeWords(record OwnerActionRecord) string {
+	session := record.TeamRequest.Launch.Session
+	switch record.Result.Outcome {
+	case "Started":
+		message := "Started team " + session + "."
+		if record.TeamRequest.NoticeID == "" && record.TeamRequest.Requester.Handle != "user" {
+			return message + " Requester notification is not confirmed."
+		}
+		return message + " The requester was notified."
+	case "declined":
+		return "Declined. No seats started and no launch trust was saved."
+	case "expired":
+		return "Expired before approval. No seats started."
+	case "changed":
+		return "The launch plan changed. No seats started."
+	case "refused":
+		return "Launch refused. No successful start was confirmed. " + record.Result.Reason
+	case "indeterminate":
+		return "The launch outcome is not confirmed. Do not start it again automatically. " + record.Result.Reason
+	default:
+		return "Team launch completed. No new launch action is available."
+	}
+}
+
+func teamLaunchPublicJSON(request TeamLaunchRequest) string {
+	raw, err := json.Marshal(request)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
 func teamRequestPublicJSON(request TeamCreateRequest) string {
 	raw, err := json.Marshal(request)
 	if err != nil {

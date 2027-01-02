@@ -75,14 +75,15 @@ type TeamRequestTrust struct {
 // public request. Payload holds the private launch plan; PlanDigest is the
 // exact plan the owner approves. ExpiresAt is never renewed by a repeat.
 type TeamRequest struct {
-	Requester           TeamRequester     `json:"requester"`
-	Request             TeamCreateRequest `json:"request"`
-	PlanDigest          string            `json:"plan_digest"`
-	ExpiresAt           time.Time         `json:"expires_at"`
-	NoticeID            string            `json:"notice_id,omitempty"`
-	NoticeThread        string            `json:"notice_thread,omitempty"`
-	StartupNoticeID     string            `json:"startup_notice_id,omitempty"`
-	StartupNoticeThread string            `json:"startup_notice_thread,omitempty"`
+	Requester           TeamRequester      `json:"requester"`
+	Request             TeamCreateRequest  `json:"request"`
+	PlanDigest          string             `json:"plan_digest"`
+	ExpiresAt           time.Time          `json:"expires_at"`
+	NoticeID            string             `json:"notice_id,omitempty"`
+	NoticeThread        string             `json:"notice_thread,omitempty"`
+	StartupNoticeID     string             `json:"startup_notice_id,omitempty"`
+	StartupNoticeThread string             `json:"startup_notice_thread,omitempty"`
+	Launch              *TeamLaunchRequest `json:"launch,omitempty"`
 	TeamRequestTrust
 }
 
@@ -199,6 +200,8 @@ func ownerActionFingerprint(q AnswerRequest) (string, error) {
 		return ownerSendFingerprint(q), nil
 	case ActionTeamCreate:
 		return teamCreateFingerprint(q)
+	case ActionTeamLaunch:
+		return teamLaunchFingerprint(q)
 	case ActionCloseSession, ActionResumeSession:
 		return ownerLaunchFingerprint(q), nil
 	case ActionInstructionAccept, ActionInstructionDone, ActionInstructionDrop, ActionInstructionAgain:

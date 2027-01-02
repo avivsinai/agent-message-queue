@@ -878,6 +878,10 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		pi.AnswerAction = ActionTeamCreate
 		pi.TeamRequest = true
 		pi.TeamRequestJSON = teamRequestPublicJSON(it.teamRequest.TeamRequest.Request)
+		if it.teamRequest.TeamRequest.Launch != nil {
+			pi.AnswerAction = ActionTeamLaunch
+			pi.TeamRequestJSON = teamLaunchPublicJSON(*it.teamRequest.TeamRequest.Launch)
+		}
 		pi.TeamRequestPrevious = clean(it.teamRequestPrevious)
 	}
 	if (it.question != nil && it.Read != nil || it.teamRequest != nil && teamRequestAnswerable(*it.teamRequest)) && !it.signoffUnavailable {

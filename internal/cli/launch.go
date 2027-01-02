@@ -68,6 +68,8 @@ func runLaunchEngine(args []string) error {
 	requireAgentFlag := fs.Bool("require-agent", false, "Require at least one agent to launch or attach")
 	itermTabFlag := fs.Bool("iterm-tab", false, "When a running tmux team cannot attach to this run's terminal, request the attach in a new tab of the calling iTerm window instead of printing the command")
 	dryRunFlag := fs.Bool("dry-run", false, "Validate and print the plan without leases, trust writes, journals, tickets, or backend creation")
+	askOwnerFlag := fs.Bool("ask-owner", false, "Create or reuse a signed Inbox launch request without starting seats")
+	trustDigestFlag := fs.String("trust-digest", "", "Approve exactly this plan digest after a signed Inbox request (requires --json)")
 	planFlag := fs.String("plan", "", "Public LaunchIntentV1 file, or - for stdin")
 	prepareFlag := fs.Bool("prepare", false, "Prepare the public launch intent without mutation (requires --plan or --request, and --json)")
 	applyFlag := fs.String("apply", "", "Public ApplyRequestV1 file, or - for stdin (requires --json)")
@@ -75,6 +77,7 @@ func runLaunchEngine(args []string) error {
 	requestFlag := fs.String("request", "", "Public PrepareRequestV1 file, or - for stdin (requires --json)")
 	baseUsage := usageWithFlags(fs, "amq launch [options]",
 		"Reconcile one existing AMQ session from the committed launch declaration.",
+		"--ask-owner only creates or reuses a signed Inbox request. --trust-digest admits the exact approved digest and requires --json.",
 		"Guide: docs/launch-api.md. Recovery: docs/launch-recovery.md.",
 		"Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.",
 		"Direct launch reconciliation, including --dry-run and --resume-only, reports missing dialog hooks for declared Claude, Codex, or Cursor seats in dialog_hooks. Launch never installs them.",
@@ -105,6 +108,9 @@ func runLaunchEngine(args []string) error {
 		return UsageError("--resume-only does not accept --on-live")
 	}
 	publicMode := flagWasVisited(fs, "plan") || flagWasVisited(fs, "prepare") || flagWasVisited(fs, "apply") || flagWasVisited(fs, "placement") || flagWasVisited(fs, "request")
+	if publicMode && (*askOwnerFlag || *trustDigestFlag != "") {
+		return UsageError("--ask-owner and --trust-digest do not accept public launch modes")
+	}
 	if publicMode && *dryRunFlag {
 		return UsageError("--dry-run uses the committed launch declaration; use --prepare for a public launch intent")
 	}
@@ -131,8 +137,30 @@ func runLaunchEngine(args []string) error {
 		}
 		return runPublicLaunch(common, *sessionFlag, *launcherFlag, *planFlag, *prepareFlag, *applyFlag, *placementFlag, *requestFlag, onLive, *approvePiFlag, fs)
 	}
-	if *dryRunFlag && flagWasVisited(fs, "on-live") {
+	if *dryRunFlag && !*askOwnerFlag && flagWasVisited(fs, "on-live") {
 		return UsageError("--dry-run does not accept --on-live; preview the seats with --plan FILE --on-live %s --prepare --json", onLive)
+	}
+	if *trustDigestFlag != "" {
+		if !flagWasVisited(fs, "session") {
+			return UsageError("--trust-digest requires --session")
+		}
+		if !common.JSON {
+			return UsageError("--trust-digest requires --json")
+		}
+		if *dryRunFlag {
+			return UsageError("--trust-digest does not take --dry-run")
+		}
+		if !launch.ValidTrustDigest(*trustDigestFlag) {
+			return UsageError("--trust-digest must be a lowercase SHA-256 plan digest")
+		}
+	}
+	if *askOwnerFlag {
+		if !flagWasVisited(fs, "session") {
+			return UsageError("--ask-owner requires --session")
+		}
+		if *dryRunFlag || *freshFlag || *allowFreshFlag || *rebindFlag || *trustDigestFlag != "" || publicMode || *resumeOnlyFlag || *itermTabFlag || *approvePiFlag || *requireAgentFlag {
+			return UsageError("--ask-owner is a plain session launch request and does not take --dry-run, --fresh, --allow-fresh-fallback, --rebind, --trust-digest, public launch modes, --resume-only, --iterm-tab, --approve-pi, or --require-agent")
+		}
 	}
 	if *freshFlag && *allowFreshFlag {
 		return UsageError("--fresh and --allow-fresh-fallback are mutually exclusive")
@@ -229,6 +257,11 @@ func runLaunchEngine(args []string) error {
 	}
 	defer func() { _ = deliveryRoot.Close() }()
 
+	if *trustDigestFlag != "" {
+		if err := guardLaunchTrustOwner(root); err != nil {
+			return err
+		}
+	}
 	if err := guardDeclaredTeamLaunch(filepath.Dir(root), session); err != nil {
 		return err
 	}
@@ -251,11 +284,16 @@ func runLaunchEngine(args []string) error {
 			request.OnLive[agent.Handle] = launch.OnLiveKeep
 		}
 	}
-	request.DryRun = *dryRunFlag
+	request.DryRun = *dryRunFlag || *askOwnerFlag
+	if *trustDigestFlag != "" {
+		request.ConfirmTrust = func(_ launch.Plan, current string) (bool, error) {
+			return current == *trustDigestFlag, nil
+		}
+	}
 	// launch writes roster, trust, journal, and backend state: admit before
-	// any mutation. --dry-run and --prepare mutate nothing and skip admission.
+	// any mutation. --dry-run, --ask-owner and --prepare mutate no launch state and skip admission.
 	var admission *zapgate.Handle
-	if !*dryRunFlag && !*prepareFlag {
+	if !request.DryRun && !*prepareFlag {
 		var err error
 		admission, err = admitZapGate(root)
 		if err != nil {
@@ -283,7 +321,11 @@ func runLaunchEngine(args []string) error {
 			if ownerErr = guardLaunchTrustOwner(root); ownerErr != nil {
 				return false, ownerErr
 			}
-			if err := printLaunchPlan(plan, cfg, digest, false); err != nil {
+			text, err := launchTrustText(request, plan, digest)
+			if err != nil {
+				return false, err
+			}
+			if err := writeStdout("%s", text); err != nil {
 				return false, err
 			}
 			admission.Release()
@@ -312,6 +354,9 @@ func runLaunchEngine(args []string) error {
 	result, err := launch.Reconcile(request)
 	if err != nil {
 		return launchCLIError(err)
+	}
+	if *askOwnerFlag {
+		return requestLaunchApproval(root, request, result)
 	}
 	if ownerErr != nil {
 		if request.ResumeOnly {
