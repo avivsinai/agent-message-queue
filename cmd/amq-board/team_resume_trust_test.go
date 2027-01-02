@@ -24,4 +24,3 @@ func TestTeamRequestSignedApprovalRechecksLocalDeclarationAfterDryRun(t *testing
 	}
 	requireResumeTrust(t, f, currentDigest, false)
 }
-
