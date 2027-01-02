@@ -202,9 +202,18 @@ type pageAnswered struct {
 	ReadAt, ReadAge         string
 	Read                    *Action
 	SettledInChat           bool
+	Body, BodyLede          string
+	BodyCut, BodyLong       bool
+	Options                 []pageAnsweredOption
+	AnswerNote              string
 	// Thread is the question's thread, which the row draws when it opens.
 	Thread      []pageOwnerThreadMessage
 	ThreadOlder int
+}
+
+type pageAnsweredOption struct {
+	Label  string
+	Chosen bool
 }
 
 // answeredViewLimit is how many answers the Answered list shows open.
@@ -728,7 +737,12 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	}
 	lastAnswer := ""
 	for _, it := range inbox.Answered {
-		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), AnsweredAge: age(now.Sub(it.AnsweredAt)) + " ago", Read: it.Read, SettledInChat: it.settledInChat, Thread: pageThread(it.thread), ThreadOlder: it.threadOlder}
+		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), AnsweredAge: age(now.Sub(it.AnsweredAt)) + " ago", Read: it.Read, SettledInChat: it.settledInChat, Thread: pageThread(it.thread), ThreadOlder: it.threadOlder,
+			Body: it.body, BodyCut: it.bodyCut, AnswerNote: clean(it.answerNote)}
+		pa.BodyLede, pa.BodyLong = questionLede(it.body)
+		for _, option := range it.options {
+			pa.Options = append(pa.Options, pageAnsweredOption{Label: clean(option.Label), Chosen: option.Label == it.Answer})
+		}
 		if !it.journalOnly {
 			pa.ReadStatus = "Delivered, not read yet"
 			if pa.From != "" {

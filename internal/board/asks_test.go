@@ -88,16 +88,24 @@ func TestRequestThatNamesABeadShowsOnItsTask(t *testing.T) {
 
 // Installed amq-board 0.117.0 on a real machine, 2026-10-29: the default
 // text view was 7,930 lines (2.77 MB) and the HTML 15.4 MB (Requests view
-// 8.3 MB) because every unresolved ask carried its full body. Default views
-// hold at most a body's first sentence. Text stays the same size as history
-// grows. HTML adds only bounded hidden rows so filters can reach every current
-// item; --json keeps every body.
-func TestDefaultViewsStayBoundedWithoutMessageBodies(t *testing.T) {
+// 8.3 MB) because every unresolved ask carried its full body. Agent requests
+// still show at most a body's first sentence. Owner todos show their bodies
+// on their own cards. Text stays the same size as history grows. HTML adds
+// only bounded hidden rows so filters can reach every current agent request.
+func TestDefaultViewsStayBoundedWithoutAgentMessageBodies(t *testing.T) {
 	const sentinel = "full-body-sentinel"
 	body := "Please review the parser. " + strings.Repeat(sentinel+" ", 40)
 	now := time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)
-	small := askSnapshot(40, body).Project(DefaultConfig(), now, "test")
-	large := askSnapshot(80, body).Project(DefaultConfig(), now, "test")
+	agentRequests := func(n int) Snapshot {
+		s := askSnapshot(n, body)
+		for key, message := range s.Messages {
+			message.To = []string{"worker"}
+			s.Messages[key] = message
+		}
+		return s
+	}
+	small := agentRequests(40).Project(DefaultConfig(), now, "test")
+	large := agentRequests(80).Project(DefaultConfig(), now, "test")
 	if requestCount(large) != 80 {
 		t.Fatalf("requests = %d, want 80", requestCount(large))
 	}

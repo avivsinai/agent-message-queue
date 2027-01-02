@@ -47,7 +47,11 @@ func (s Snapshot) FillInbox(inbox *Inbox, bounded bool) error {
 		answer := s.verifiedMessage(row.ID)
 		answer.Body = picture.RedactBody(answer.Body)
 		row.Answer = answerText(answer)
+		row.answerNote = answeredNote(answer)
 		if !bounded {
+			if row.bodyKey != "" {
+				row.body, row.bodyCut = ownerQuestionBody(s.verifiedMessage(row.bodyKey).Body)
+			}
 			for j := range row.thread {
 				if key := row.thread[j].key; key != "" {
 					row.thread[j].Body, row.thread[j].BodyCut = ownerQuestionBody(s.verifiedMessage(key).Body)
@@ -168,6 +172,7 @@ func modelMessageKeys(m Model) []string {
 	for _, row := range m.Inbox.Answered {
 		if !row.journalOnly {
 			add(row.ID)
+			add(row.bodyKey)
 		}
 	}
 	for _, row := range m.Orders {

@@ -1,6 +1,7 @@
 package board
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 	"testing"
@@ -33,6 +34,56 @@ func TestInboxShowsQuestionSettledInChat(t *testing.T) {
 		if out = strings.ToLower(out); !strings.Contains(out, "settled in chat") || strings.Contains(out, "not read yet") {
 			t.Errorf("%s settled chat rendering:\n%s", face, out)
 		}
+	}
+}
+
+func TestAnsweredRowsShowQuestionAndAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		decision bool
+	}{
+		{name: "decision options and note", decision: true},
+		{name: "plain answer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			question := requestMessage("ask-detail", format.KindQuestion, "p2p/lead__user", "lead", []string{reservedHuman}, "owner", requestNow.Add(-3*time.Hour))
+			question.Body = "Choose the safe scope.\nKeep the parser unchanged.\nAdd a regression test.\nReport the result.\nDo not change the API.\n<script>alert('no')</script>"
+			answer := requestMessage("answer-detail", format.KindAnswer, question.Thread, reservedHuman, []string{"lead"}, "owner", requestNow.Add(-2*time.Hour), question.ID)
+			answer.Body = "Small fix\nThis keeps the API stable."
+			if tc.decision {
+				if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Small fix"},{"label":"Full rewrite"}]}}`), &question.Context); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				answer.Body = "Use the small fix\nThis keeps the API stable."
+			}
+			m := requestSnapshot(question, answer).Project(DefaultConfig(), requestNow, "test")
+			var page strings.Builder
+			if err := WriteHTML(&page, m, ""); err != nil {
+				t.Fatal(err)
+			}
+			row := regexp.MustCompile(`(?s)<article class="answered-row".*?</article>`).FindString(page.String())
+			for _, want := range []string{"Choose the safe scope.", "<summary>Read the whole question</summary>", "This keeps the API stable.", "&lt;script&gt;alert(&#39;no&#39;)&lt;/script&gt;"} {
+				if !strings.Contains(row, want) {
+					t.Errorf("answered row lacks %q:\n%s", want, row)
+				}
+			}
+			if strings.Contains(row, "<script>alert('no')</script>") {
+				t.Error("answered question body was rendered as markup")
+			}
+			if tc.decision {
+				// Review finding: an answered decision showed only the chosen words,
+				// so the owner could not check the question or the other options.
+				for _, want := range []string{`<div class="option selected"><span class="option-head">Small fix</span> <span class="recommended">Chosen</span></div>`, `<div class="option"><span class="option-head">Full rewrite</span></div>`} {
+					if !strings.Contains(row, want) {
+						t.Errorf("answered decision lacks %q:\n%s", want, row)
+					}
+				}
+			} else if strings.Contains(row, "Full rewrite") || !strings.Contains(row, "You answered <b>Use the small fix</b>") {
+				// Review finding: a plain answered question lost its text and answer.
+				t.Errorf("plain answered row = %s", row)
+			}
+		})
 	}
 }
 
