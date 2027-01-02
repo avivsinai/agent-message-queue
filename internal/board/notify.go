@@ -346,10 +346,14 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			if !stale && !activeProblemVisible(problem, seenActiveSilentSeat) {
 				continue
 			}
-			if route == routeIdleQueue && !plan.hasOwnIdleSeat(problem) {
-				// This lead has no idle seat to load. The global floor check
-				// still reports other sessions' idle seats.
-				continue
+			if route == routeIdleQueue {
+				// The notice names only seats that this lead can load. The
+				// global floor check still reports other sessions' idle seats.
+				seats := plan.ownIdleSeats(problem)
+				if len(seats) == 0 {
+					continue
+				}
+				problem.noticeText = readyQueueLowText(seats)
 			}
 			if !route.acceptsSession(problem.Session, plan.Session) {
 				// Another lead's session owns this seat. The global floor check
@@ -623,6 +627,11 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				}
 			}
 		}
+		if len(unassignedReadyBeads(report.Model)) == 0 {
+			// The empty queue is the incident. A seat that is busy for a
+			// while does not end it; only a ready bead does.
+			active[Problem{Kind: ProblemReadyQueueLow}.Incident()] = true
+		}
 		if canPrune {
 			changed := false
 			retainedSilence := openSilentRequests(report.Model)
@@ -694,13 +703,19 @@ func (plan NotifyPlan) amqReviewRecipients(problem Problem) []string {
 	return nil
 }
 
-func (plan NotifyPlan) hasOwnIdleSeat(problem Problem) bool {
+func (plan NotifyPlan) ownIdleSeats(problem Problem) []string {
+	var seats []string
 	for _, seat := range problem.idleSeats {
-		if (seat.Session == "" || seat.Session == plan.Session) && !slices.Contains(plan.Recipients, seat.Handle) {
-			return true
+		if seat.Session != "" && seat.Session != plan.Session || slices.Contains(plan.Recipients, seat.Handle) {
+			continue
 		}
+		label := seat.Handle
+		if seat.Session != "" {
+			label = seat.Session + "/" + label
+		}
+		seats = append(seats, label)
 	}
-	return false
+	return seats
 }
 
 // newsOverdueRecipients drops any recipient who is the request's local sender
