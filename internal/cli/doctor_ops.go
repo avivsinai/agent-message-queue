@@ -122,6 +122,8 @@ type opsAgent struct {
 	NotifierMode         string                   `json:"notifier_mode,omitempty"`
 	NotifierReason       string                   `json:"notifier_reason,omitempty"`
 	DoorbellParked       bool                     `json:"doorbell_parked,omitempty"`
+	InputHold            string                   `json:"input_hold,omitempty"`
+	InputHoldUntil       time.Time                `json:"input_hold_until,omitzero"`
 	PiBridge             string                   `json:"pi_bridge,omitempty"`
 	DoorbellDelivery     *wakeDoorbellDelivery    `json:"doorbell_delivery,omitempty"`
 	Doorbell             *managedDoorbell         `json:"doorbell,omitempty"`
@@ -380,6 +382,18 @@ func runOpsChecksWithDeliveryRoot(
 				),
 			})
 		}
+		if agent.InputHold != "" && agent.UnreadCount > 0 {
+			result.Hints = append(result.Hints, opsHint{
+				Code:   "input_hold",
+				Status: "warn",
+				Message: fmt.Sprintf(
+					"Agent %s input hold: %s until %s (the owner may be typing)",
+					agent.Handle,
+					wakeInputHoldText(agent.InputHold),
+					agent.InputHoldUntil.UTC().Format("15:04:05")+" UTC",
+				),
+			})
+		}
 		for _, attempt := range agent.NotificationAttempts {
 			if !attempt.RetryPending {
 				continue
@@ -466,6 +480,9 @@ func readOpsAgentFacts(root string, deliveryRoot *fsq.DeliveryRoot, row inventor
 	}
 	inspection := inspectWakeLock(root, handle)
 	agent.PresenceSource = inspection.presenceSource(root, handle, recentActivity)
+	if agent.PresenceSource == presenceSourceNotifierLive {
+		agent.InputHold, agent.InputHoldUntil = activeWakeInputHold(p.InputHold, p.InputHoldUntil, now)
+	}
 	if agent.PresenceSource == presenceSourceNotifierLive {
 		live := inspectWakePiBridgeLiveness(root, handle, now)
 		proc := resolvePiBridgeProcess(live, nil, nil)

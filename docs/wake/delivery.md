@@ -409,7 +409,30 @@ only proof of an empty editor: when nothing was read since the last one, it
 types immediately, without waiting for the first input quiet timer. A submit
 stamp does not prove the editor is empty, because a harness also runs its
 submit hook for items it delivers from a queue, so a draft typed before such
-a delivery is older than the stamp.
+a delivery is older than the stamp. On Darwin, a kqueue sensor watches the
+terminal without reading bytes. Only an arrival of 1 or 2 bytes marks a
+possible key. On a seat with a submit hook, a key starts a five-minute draft
+hold when the key is at least two seconds later than the last submit stamp
+and the terminal's last read is more than one second later. The one-second
+margin excludes a pre-submit read that Darwin rounded up to the next second.
+A key inside the two-second grace is treated as the submit Enter, so any draft
+whose last key is inside the grace gets only the ordinary read release. A
+future read stamp cannot order the key against the submit, so it gets only the
+ordinary release timed from its first observation. A typed-doorbell seat
+without a stamp keeps
+`input_stale_for`. A hook-doorbell seat keeps its
+five-minute minimum. The release is the later of the last key plus five
+minutes and the ordinary read release. Focus, mouse and
+query-answer reports use only the read wait and do not extend a draft hold.
+A later submit ends the draft hold. If the sensor cannot start or stops, the
+seat uses the ordinary read release, and `amq wake check` reports
+`draft_sensor: off`. CJK typed one character at a time and a paste with no
+key after it count as reports, so they get the ordinary read release, not a
+key-based five-minute hold. A wake restart loses the time of the last key.
+The sensor starts only when the input guard is on at wake startup. Turning
+the guard off stops it. Turning the guard back on keeps it off until the
+wake restarts. Non-Darwin seats do not run the sensor. On Linux the terminal
+input guard is unavailable, so the wake keeps its plain input behavior.
 An Enter with no text is sent only when nothing was read since the wake's
 own write, and it always follows the wake's own text in the same delivery:
 the wake sends one Enter after the doorbell text, no second one, and no bare
@@ -425,15 +448,14 @@ doorbell once input is stale. After later input, the wake types nothing, emits i
 out-of-band notice and retries on the existing schedule. While the cohort is
 still retrying, the next try comes when that input turns stale if that is
 sooner, but at least 5 seconds after the try before; a parked cohort keeps its
-schedule. The guard cannot tell keys from other reads, such as the focus
-report a terminal sends on a tab or window switch, so such a read holds the
-doorbell for the release time. When input remains
-unknown past the release time, it sends the full doorbell; a draft left
-untouched that long can be typed into and submitted. Set `amq wake config
+schedule. When input remains
+unknown past the release time, it sends the full doorbell and Enter. A draft
+left untouched that long can still be submitted. Set `amq wake config
 --input-stale-for 0` to keep holding while input is unknown. With the guard
 armed, after a real Enter nothing reads as clean until the wake's next own
-write, so a doorbell can wait up to the release time (`input_stale_for`, at
-least 5m with the hook doorbell). With `0` the terminal
+write, so a doorbell can wait up to the release time. This is
+`input_stale_for`, with at least 5m for the hook doorbell or a later read
+that can hold a draft. With `0` the terminal
 doorbell is typed only after an own write of the wake: a submit proves
 nothing, so it never releases the hold. Until then the mail reaches the agent
 through the submit hook's unread count at the next prompt or the Stop-hook
@@ -456,6 +478,17 @@ starts, so an existing session takes the new hook at its next start.
 seat, `proper (cursor)` for an armed raw or paste Cursor seat, and
 `input guard: plain` for a seat without the hook. `amq wake check
 --json` records this as `input_guard` (`wake.input_guard` in schema v2).
+While a doorbell waits, `presence.json` records `input_hold` as `draft`
+or `read`, plus `input_hold_until` as its UTC release time. For a live
+notifier, `amq wake check` shows them at `input_hold` and
+`input_hold_until`, or `wake.input_hold` and `wake.input_hold_until` in
+schema 2. Doctor agent JSON uses `input_hold` and `input_hold_until`.
+Text uses "recent terminal input" for `read`. The wake clears both fields
+when delivery finishes or its mail drains. Readers hide an expired hold
+even when no new attempt runs. `input_stale_for 0` holds without a release
+time and is not shown as an active input hold. A Darwin sensor that cannot
+start also appears as `draft_sensor: off` and `draft sensor off` in wake
+check JSON and text.
 For a doorbell pass that consults the input guard, the notification result records `input_guard` and, when enabled, `input_decision` (`plain`, `clean_own`, `unknown`, or `stale`). Records written by an earlier version may still carry `clean_submit`; that value is accepted on read.
 A `written` result with `input_decision: unknown` means the wake did not type the doorbell text on that pass, so measure an observed hold from the first such result to the later write for the same pending messages and use that pass’s decision to identify the release reason.
 

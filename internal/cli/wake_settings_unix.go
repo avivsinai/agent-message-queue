@@ -378,6 +378,7 @@ type wakeSettingsAppliedFile struct {
 	HeldHookPending bool   `json:"held_hook_pending,omitempty"`
 	HeldSession     string `json:"held_hook_session,omitempty"`
 	InputGuard      string `json:"input_guard,omitempty"`
+	DraftSensor     string `json:"draft_sensor,omitempty"`
 	Attended        bool   `json:"attended,omitempty"`
 	Schema          int    `json:"schema"`
 	Root            string `json:"root"`
@@ -441,7 +442,12 @@ func recordWakeSettingsApplied(
 			current.Root != inspection.Root || current.Agent != inspection.Agent {
 			return fmt.Errorf("wake changed before settings status publication")
 		}
+		draftSensor := ""
+		if status.draftSensorOff {
+			draftSensor = "off"
+		}
 		applied := wakeSettingsAppliedFile{
+			DraftSensor:     draftSensor,
 			HeldHookOptIn:   status.heldHookOptIn,
 			HeldHookPending: status.heldHookPending,
 			HeldSession:     status.heldSession,

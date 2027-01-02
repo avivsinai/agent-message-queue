@@ -47,7 +47,7 @@ func checkTmuxNotices(root string, mailboxes []fsq.MailboxInspection) (doctorChe
 		return !strings.HasPrefix(startupInputGuard(root, m.Handle), inputGuardOff)
 	}
 	if focusEvents == "on" && slices.ContainsFunc(mailboxes, guarded) {
-		warnings = append(warnings, "focus-events is on and seats run with the input guard on: when a program in a pane turns focus reports on, the guard reads each report as typing and holds the doorbell up to input_stale_for; set focus-events off")
+		warnings = append(warnings, "focus-events is on and seats run with the input guard on: when a program in a pane turns focus reports on, the guard reads each report as typing and holds the doorbell for the release time (input_stale_for, at least 5m for a likely draft). Set focus-events off")
 	}
 	if len(warnings) > 0 {
 		return doctorCheck{Name: "tmux", Status: "warn", Message: strings.Join(warnings, "; ")}, true

@@ -68,6 +68,7 @@ type wakeConfig struct {
 	ownSubmitPending          bool
 	inputGuard                *wakeInputGuard
 	reportedInputGuard        string
+	reportedDraftSensorOff    bool
 	inputRecoveryRequired     bool
 	heldHookSubmitted         map[string]wakeFileIdentity
 	heldHookSession           string
@@ -151,7 +152,7 @@ type wakeConfig struct {
 	onNotificationAttemptComplete func()
 	recordNotifierStatus          func(status, mode, reason string) error
 	pendingNotifierStatus         *wakeNotifierStatus
-	recordDoorbellStatus          func(parked bool, attempts uint) error
+	recordDoorbellStatus          func(parked bool, attempts uint, inputHold, inputHoldUntil string) error
 	pendingDoorbellStatus         *wakeDoorbellStatus
 	reportedDoorbellStatus        wakeDoorbellStatus
 	recordAttention               func(wakeAttentionEmission) error
@@ -174,8 +175,10 @@ type wakeNotifierStatus struct {
 }
 
 type wakeDoorbellStatus struct {
-	parked   bool
-	attempts uint
+	parked         bool
+	attempts       uint
+	inputHold      string
+	inputHoldUntil string
 }
 
 const maxWakeNotificationSenderClauses = 8
@@ -1807,10 +1810,17 @@ func persistWakeDoorbellStatus(cfg *wakeConfig) error {
 	if !parked {
 		desired.attempts = 0
 	}
+	if cfg.doorbell.phase == wakeDoorbellRetrying && cfg.inputGuard != nil && !cfg.inputGuard.staleAt.IsZero() {
+		desired.inputHold = cfg.inputGuard.staleKind
+		if desired.inputHold == "" {
+			desired.inputHold = "read"
+		}
+		desired.inputHoldUntil = cfg.inputGuard.staleAt.UTC().Format(time.RFC3339Nano)
+	}
 	if cfg.pendingDoorbellStatus == nil && desired == cfg.reportedDoorbellStatus {
 		return nil
 	}
-	if err := cfg.recordDoorbellStatus(desired.parked, desired.attempts); err != nil {
+	if err := cfg.recordDoorbellStatus(desired.parked, desired.attempts, desired.inputHold, desired.inputHoldUntil); err != nil {
 		cfg.pendingDoorbellStatus = &desired
 		return err
 	}
@@ -1824,7 +1834,7 @@ func retryPendingWakeDoorbellStatus(cfg *wakeConfig) error {
 		return nil
 	}
 	pending := *cfg.pendingDoorbellStatus
-	if err := cfg.recordDoorbellStatus(pending.parked, pending.attempts); err != nil {
+	if err := cfg.recordDoorbellStatus(pending.parked, pending.attempts, pending.inputHold, pending.inputHoldUntil); err != nil {
 		return err
 	}
 	cfg.reportedDoorbellStatus = pending
@@ -2166,6 +2176,10 @@ func deliverWakeNotification(cfg *wakeConfig, notice wakeNotification, deferForI
 		return deliverWakeNotificationViaInjector(cfg, notice, plainText)
 	}
 
+	if cfg.inputGuard != nil {
+		cfg.inputGuard.ownWrite.Store(true)
+		defer cfg.inputGuard.ownWrite.Store(false)
+	}
 	mode := effectiveInjectMode(cfg)
 	if cfg.debug {
 		_ = writeWakeDiagnostic(cfg, "amq wake [debug]: mode=%s text_len=%d\n", mode, len(inputText))
@@ -2597,6 +2611,7 @@ func writeTerminalChunk(cfg *wakeConfig, chunk string, kind wakeTerminalWriteKin
 		if cfg.inputGuard != nil {
 			cfg.inputGuard.lastOwnRead = time.Time{}
 			if kind == wakeTerminalWriteDoorbell {
+				cfg.inputGuard.noteOwnDoorbellWrite(len(chunk), time.Now())
 				cfg.inputGuard.factNeedsSample = true
 			}
 		}
