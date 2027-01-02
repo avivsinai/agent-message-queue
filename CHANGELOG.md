@@ -8,6 +8,19 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.351.0](https://github.com/avivsinai/agent-message-queue/compare/v0.350.1...v0.351.0) (2027-01-02)
+
+
+### Features
+
+* **board:** cover approved team resume with launch trust ([#3406](https://github.com/avivsinai/agent-message-queue/issues/3406)) ([625e3e0](https://github.com/avivsinai/agent-message-queue/commit/625e3e0a1c8f216a72b4f18bf4dda31bfe58268e))
+* **board:** name each work card's next step ([#3409](https://github.com/avivsinai/agent-message-queue/issues/3409)) ([4d0c33e](https://github.com/avivsinai/agent-message-queue/commit/4d0c33e82e6ea2308940b9068a0b1b0e5b2b0cc4))
+
+
+### Bug Fixes
+
+* **board:** correct missing usage guidance ([#3410](https://github.com/avivsinai/agent-message-queue/issues/3410)) ([6044298](https://github.com/avivsinai/agent-message-queue/commit/604429814e178e91a87b893244aa299e8105d066))
+
 ## [0.350.1](https://github.com/avivsinai/agent-message-queue/compare/v0.350.0...v0.350.1) (2027-01-02)
 
 
