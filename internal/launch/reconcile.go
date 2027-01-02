@@ -74,6 +74,7 @@ type ReconcileRequest struct {
 	// releases and reacquires admission while this request is held by value.
 	AdmissionSource              func() *zapgate.Handle
 	Config                       ProjectConfig
+	DeclarationDigest            string
 	Launcher                     string
 	Preferences                  []string
 	Backends                     map[string]Backend
@@ -252,15 +253,16 @@ type ReconcileResult struct {
 	// Evidence is what the inspection of the bound layout observed on an
 	// action-required outcome, including refused launcher probes. Reason stays
 	// the stable machine code.
-	Evidence       string                 `json:"evidence,omitempty"`
-	Agents         []AgentReconcileResult `json:"agents"`
-	Commands       []EmittedCommand       `json:"commands"`
-	Plan           *Plan                  `json:"plan"`
-	Authority      []string               `json:"authority,omitempty"`
-	Placement      PlacementPreview       `json:"placement"`
-	SemanticDigest string                 `json:"semantic_digest"`
-	Recovery       *RecoveryReport        `json:"recovery"`
-	Close          *CloseResult           `json:"close,omitempty"`
+	Evidence          string                 `json:"evidence,omitempty"`
+	Agents            []AgentReconcileResult `json:"agents"`
+	Commands          []EmittedCommand       `json:"commands"`
+	Plan              *Plan                  `json:"plan"`
+	Authority         []string               `json:"authority,omitempty"`
+	Placement         PlacementPreview       `json:"placement"`
+	SemanticDigest    string                 `json:"semantic_digest"`
+	DeclarationDigest string                 `json:"declaration_digest,omitempty"`
+	Recovery          *RecoveryReport        `json:"recovery"`
+	Close             *CloseResult           `json:"close,omitempty"`
 	// ExecutionReport is in-memory reporting context for the newly opened
 	// seats. It is deliberately not part of the JSON launch result.
 	ExecutionReport *ExecutionReport `json:"-"`
@@ -584,6 +586,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, err
 	}
 	result.Plan, result.SemanticDigest = &plan, trust.current
+	result.DeclarationDigest = request.DeclarationDigest
 	authority, err := PlanAuthorityLines(plan)
 	if err != nil {
 		return result, err

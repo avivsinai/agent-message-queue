@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -93,6 +96,33 @@ func probeTeamStartupRoot(ctx context.Context, child board.Env, plan teamCreateP
 	return teamStartupReport{state: teamSeatReady}
 }
 
+const teamResumeTrustWarningPrefix = "The team runs. Its next resume asks for approval once at the computer. Cause: "
+
+func teamResumeTrustWarning(ctx context.Context, child board.Env, plan teamCreatePlan, operations teamCreateOperations) string {
+	if !operations.approvedResume {
+		return ""
+	}
+	if err := validateTeamDeclarationOnDisk(plan); err != nil {
+		return teamResumeTrustWarningPrefix + err.Error()
+	}
+	expected, err := teamDeclarationBytes(plan)
+	if err != nil {
+		return teamResumeTrustWarningPrefix + err.Error()
+	}
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(expected[".amq/launch.json"]))
+	dryRunCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	err = internallaunch.SaveApprovedResumeTrust(dryRunCtx, plan.Repository.ProjectRoot, plan.SessionRoot, plan.Request.Name, digest,
+		func() error { return validateTeamDeclarationOnDisk(plan) },
+		func(ctx context.Context, dir string, argv []string) ([]byte, error) {
+			return operations.exec(ctx, child, dir, argv, nil)
+		})
+	if err != nil {
+		return teamResumeTrustWarningPrefix + err.Error()
+	}
+	return ""
+}
+
 func checkTeamStartup(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, q board.AnswerRequest,
 	plan teamCreatePlan, operations teamCreateOperations, child board.Env) board.AnswerResult {
 	probe := operations.startup
@@ -101,7 +131,7 @@ func checkTeamStartup(ctx context.Context, store board.Store, env board.Env, rec
 	}
 	status := probe(ctx, child, plan, operations.exec)
 	if status.state == teamSeatReady {
-		plan.Mission.Outcome, plan.Mission.OK, plan.Mission.Reason = "done", true, ""
+		plan.Mission.Outcome, plan.Mission.OK, plan.Mission.Reason = "done", true, teamResumeTrustWarning(ctx, child, plan, operations)
 		if err := teamSaveProgress(store, q, record.State, teamComplete, plan.Mission, plan); err != nil {
 			return teamIndeterminate(plan.Mission, store, plan.Request, record.State, "Startup was confirmed but completion could not be saved. Do not resend Mission", err)
 		}

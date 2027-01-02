@@ -267,12 +267,15 @@ count, oldest age and the `amq drain` command. Mail is not an item.
 
 A `seat_waits_on_dialog` notice leaves the page's message list and its counts
 when its prompt is over: a read after the prompt opened found the seat's
-dialog state `none`, and the seat was active after the notice and after the
-board saw the prompt disappear. Without that proof the notice stays. If the
-board loses the proof, for example because a read missed the seat, the notice
-returns until a new proof. The message stays in the mailbox, and the unread
-count per session still includes it. The page has no list of these hidden
-notices.
+dialog state `none`, or `not_assessed` after an open or unconfirmed Grok
+prompt, and the seat was active after the notice and after the board saw the
+prompt disappear. `none` counts on any read. Grok's `not_assessed` counts
+only on a complete read: not failed, and status OK. A status OK read with
+coverage gaps still counts. Without that proof the notice stays. If the
+board loses the proof, for example because a read missed the seat or a
+read of a Grok seat was incomplete, the notice returns until a new proof. The
+message stays in the mailbox, and the unread count per session still includes
+it. The page has no list of these hidden notices.
 
 ## Decisions
 

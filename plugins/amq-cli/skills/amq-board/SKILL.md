@@ -1,6 +1,6 @@
 ---
 name: amq-board
-version: 0.350.0 # x-release-please-version
+version: 0.350.1 # x-release-please-version
 description: "Read the AMQ fleet board when asked for current work, check the floor for stalled seats, or measure request history in a retrospective. Not for assigning work or deciding merges (use amq-lead) or ordinary messaging (use amq-cli)."
 metadata:
   short-description: Fleet board
@@ -56,7 +56,11 @@ trust subject or any other launch action closes an unstarted request as
 Check again, the prepared launch stays indeterminate and recoverable instead
 of recording a false terminal outcome. If an approved start is not confirmed,
 the card says "Approved, start not confirmed" and its Check again choice
-repeats that same signed request; it does not create a second team.
+repeats that same signed request; it does not create a second team. Once every
+seat is ready, that signed approval also saves ordinary launch trust for the
+unchanged team declaration, so a later resume needs no second approval. A
+changed declaration, failed dry run, or failed trust write leaves startup
+complete and shows a warning instead of saving trust.
 The requester can withdraw its own open request with `--withdraw A-...`.
 A value or folder name with a control
 character other than newline and tab is refused. After launch and a fresh

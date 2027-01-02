@@ -39,7 +39,11 @@ legacy exact-plan grant. New confirmations write only the session record.
 Changing `recover_exited_seats` changes the declaration digest and requires
 this one-time confirmation in each session. `resume --all` cannot confirm a new
 subject and returns `untrusted_config_digest` until that session's plan is
-trusted through the normal launch flow.
+trusted through the normal launch flow. A signed board team-request approval
+writes this same session trust after every seat is ready, but only when the
+team declaration still matches the approved bytes. Its dry run and trust write
+must both succeed; otherwise the started team remains available, the board
+shows a warning, and resume still requires normal launch confirmation.
 
 
 A session normally qualifies when its binding records a different boot UUID
