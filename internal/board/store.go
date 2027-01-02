@@ -1948,7 +1948,7 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			if retainDialogs {
 				retainDialogIncidents(previousRoster, mergedUsage, roster, delivered, observedAt)
 			}
-			keepDialogClearTimes(previousRoster, mergedUsage, roster, observedAt)
+			keepDialogClearTimes(previousRoster, mergedUsage, roster, observedAt, complete)
 			a.Input.Results[i].Result.Roster = roster
 		}
 		state.Input = a.Input

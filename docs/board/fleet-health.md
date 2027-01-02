@@ -210,7 +210,9 @@ while dialog, model-error, and limit states retain their precedence.
   the coop exec Startup markers of Claude Code, Codex and Cursor. A Grok
   prompt not reported again for ten minutes reads as unconfirmed while the
   relay runs. A Grok seat with no open prompt reads `not_assessed`, never
-  `none`: no marker does not prove that Grok reports its prompts. A request
+  `none`: no marker does not prove that Grok reports its prompts. After a
+  held Grok prompt, that `not_assessed` reading ends the notice under the
+  same activity rules as `none`. A request
   that Codex is set to review itself (`approvals_reviewer = "auto_review"`)
   counts only when the Codex session shows no progress for two minutes, and
   the notice says so.
