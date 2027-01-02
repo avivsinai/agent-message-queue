@@ -7,7 +7,9 @@ directly, or through a private relay that you run, and encrypts from host to
 host in both cases. Both the outer relay WebSocket and the inner libp2p peer
 channel always use TLS 1.3 with hybrid post-quantum `X25519MLKEM768` key
 exchange. Every computer, the relay included, needs `amq-link` 0.322.0 or
-later. An older one is refused, and the side that dials it logs the reason.
+later. An older one is refused. A current computer that reaches it logs the
+reason. A current relay refuses an older member without a log line, and a caller
+then sees only that the relay has no reservation for it.
 
 It moves opaque bytes. It opens no queue, loads no AMQ bridge key, chooses no
 recipient, and starts no program. Messages stay signed and checked by the
