@@ -58,9 +58,9 @@ func TestTemporaryConflictKeepsDeliveredFollow(t *testing.T) {
 	}
 }
 
-// Exact-candidate review regression: partial coverage holds a new device's
-// follow-only notice and an existing retry, then releases both on recovery.
-func TestPartialScanDefersFollowOnlyDeliveryAndRetry(t *testing.T) {
+// Partial coverage does not hold a new device's follow-only notice. An
+// existing retry still follows its own backoff and is due again after recovery.
+func TestPartialScanDeliversFollowOnlyNoticeAndRetainsRetry(t *testing.T) {
 	s, service := subscribed(t, map[string][]int{phone: {500}}, phone)
 	_, _ = promiseFollowResult(t, s.root)
 	if err := s.poll(t.Context()); err == nil {
@@ -85,8 +85,8 @@ func TestPartialScanDefersFollowOnlyDeliveryAndRetry(t *testing.T) {
 	if got := service.count(phone); got != 1 {
 		t.Fatalf("retry deliveries during partial scan = %d, want 1", got)
 	}
-	if got := service.count(laptop); got != 0 {
-		t.Fatalf("new-device deliveries during partial scan = %d, want 0", got)
+	if got := service.count(laptop); got != 1 {
+		t.Fatalf("new-device deliveries during partial scan = %d, want 1", got)
 	}
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)

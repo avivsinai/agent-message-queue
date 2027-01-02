@@ -26,22 +26,23 @@ func (r Result) WithAdditionalSkipped(extra []thread.Skipped) Result {
 // FollowResults returns the proved results that have not been ended. A
 // partial or conflicting follow is never a new result.
 func (r Result) FollowResults() []thread.Follow {
-	return RetainedFollowResults(r.Follows, nil, true)
+	return RetainedFollowResults(r.Follows, nil, r.Skipped)
 }
 
-// RetainedFollowResults adds newly proved results only to complete coverage.
-// An uncertain read keeps the previous row; a proved end or a complete scan
-// without that follow removes it. The caller owns the previous slice.
-func RetainedFollowResults(current, previous []thread.Follow, complete bool) []thread.Follow {
-	if !complete {
-		return slices.Clone(previous)
-	}
+// RetainedFollowResults reconciles each follow with its own proved state.
+// Unrelated request ambiguity or an unreadable message cannot suppress a
+// result. A missing previous row survives only evidence that could hide that
+// follow; an uncertain current row keeps its predecessor, and a proved end or
+// following state removes it. It never invents a result for an unread follow.
+func RetainedFollowResults(current, previous []thread.Follow, skipped []thread.Skipped) []thread.Follow {
 	known := make(map[string]thread.Follow, len(previous))
 	for _, follow := range previous {
 		known[follow.Record.ID] = follow
 	}
-	follows := make([]thread.Follow, 0, len(current))
+	seen := make(map[string]bool, len(current))
+	follows := make([]thread.Follow, 0, len(current)+len(previous))
 	for _, follow := range current {
+		seen[follow.Record.ID] = true
 		switch follow.State {
 		case thread.FollowResult:
 			follows = append(follows, follow)
@@ -49,6 +50,16 @@ func RetainedFollowResults(current, previous []thread.Follow, complete bool) []t
 			if before, ok := known[follow.Record.ID]; ok {
 				follows = append(follows, before)
 			}
+		}
+	}
+	for _, before := range previous {
+		if seen[before.Record.ID] {
+			continue
+		}
+		if slices.ContainsFunc(skipped, func(sk thread.Skipped) bool {
+			return filepath.Base(sk.Path) == before.Record.ID+".md" || filepath.Ext(sk.Path) != ".md"
+		}) {
+			follows = append(follows, before)
 		}
 	}
 	return follows

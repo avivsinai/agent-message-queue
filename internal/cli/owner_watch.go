@@ -185,8 +185,6 @@ func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interva
 				complete = false
 			} else {
 				failing, complete = false, next.Coverage.Complete
-				next.Follows = ownerask.RetainedFollowResults(next.followStates, follows, complete)
-				next.Followed = len(next.Follows)
 				lines, rows, follows = ownerWatchDiff(rows, follows, next)
 			}
 		}
@@ -210,11 +208,10 @@ func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interva
 // the list.
 func ownerWatchDiff(rows map[[2]string]ownerRequestRow, follows []thread.Follow, result ownerRequestsResult) ([]ownerWatchLine, map[[2]string]ownerRequestRow, []thread.Follow) {
 	var lines []ownerWatchLine
-	currentFollows, followed := result.Follows, result.Followed
-	if !result.Coverage.Complete {
-		currentFollows, followed = follows, len(follows)
-	} else if !reflect.DeepEqual(follows, currentFollows) {
-		lines = append(lines, ownerWatchLine{Event: "followed", Open: len(rows), Blocking: ownerWatchBlocking(rows), Followed: followed, Follows: currentFollows, Complete: true})
+	currentFollows := ownerask.RetainedFollowResults(result.followStates, follows, result.Coverage.Skipped)
+	followed := len(currentFollows)
+	if !reflect.DeepEqual(follows, currentFollows) {
+		lines = append(lines, ownerWatchLine{Event: "followed", Open: len(rows), Blocking: ownerWatchBlocking(rows), Followed: followed, Follows: currentFollows, Complete: result.Coverage.Complete})
 	}
 	open, blocking := len(rows), ownerWatchBlocking(rows)
 	// add appends the line for a request that goes from old to row, where

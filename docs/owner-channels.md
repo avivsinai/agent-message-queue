@@ -64,7 +64,9 @@ Example lines, with made-up values:
   `complete`. When it is `false`, AMQ could not read a root or a file, or could
   not tell which request a message belongs to. In the watch it is also `false`
   after a list run fails: the watch then keeps its last list. So the count can
-  miss a request or still hold one that closed. A channel says so.
+  miss a request or still hold one that closed. A channel says so. Incomplete
+  request coverage does not suppress a proved follow result; each follow is
+  reconciled from its own evidence.
 - Most changes show within about 10 seconds (`--interval`). An answer from
   the phone is written only to the requester's inbox, so its request closes at
   the next recheck, within 5 minutes (`--recheck`).

@@ -132,7 +132,9 @@ func TestFollowedResultDetailsRequireThePrivateOptIn(t *testing.T) {
 	}
 }
 
-func TestPartialScanDoesNotNotifyOrForgetAFollowedResult(t *testing.T) {
+// Review of #3420: an unrelated bad message must not hide a proved result
+// from either the waiting view or the phone, on the first scan or a restart.
+func TestPartialScanNotifiesAndKeepsAFollowedResult(t *testing.T) {
 	s, service := subscribed(t, nil, phone)
 	followedResult(t, s.root)
 	bad := ask(t, s.root, time.Now())
@@ -140,11 +142,11 @@ func TestPartialScanDoesNotNotifyOrForgetAFollowedResult(t *testing.T) {
 	if err := os.WriteFile(path, []byte("not a message"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.poll(t.Context()); err != nil || service.count(phone) != 0 {
+	if err := s.poll(t.Context()); err != nil || service.count(phone) != 1 {
 		t.Fatalf("partial scan: %v, sends %v", err, service.calls)
 	}
 	v, _ := s.view()
-	if !v.Partial || v.Followed != 0 || len(s.store.snapshot().Followed) != 0 {
+	if !v.Partial || v.Followed != 1 || len(s.store.snapshot().Followed) != 1 {
 		t.Fatalf("partial view = %+v, store = %+v", v, s.store.snapshot().Followed)
 	}
 	if err := os.Remove(path); err != nil {
