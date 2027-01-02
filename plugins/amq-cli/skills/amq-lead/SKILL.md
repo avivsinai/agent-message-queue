@@ -41,6 +41,11 @@ Create only by request: run `amq team new --request ...` from the hub folder, th
 
 A coordinator may run `amq launch --session <team> --resume-only` from the hub folder for a closed team in the same hub when the declaration exactly matches the owner-approved plan. A refusal can name `seats`, `harness`, `models`, or `flags`. It names none when the change is outside these areas or no linked facts exist. Then send the owner the printed command. A team created with `amq team new` or approved on the board needs one owner confirmation before the first coordinator resume, and again after each later board approval. Never claim a new approval or start an unapproved team.
 
+## Add an agent
+
+- **A seat that stays** does more than one task or needs mail. Prepare its role file, then give the owner the exact preview and add commands from [Add a seat to a running launch](../amq-cli/references/operations.md#add-a-seat-to-a-running-launch). The owner runs both and answers the trust prompt; never answer it yourself.
+- **A one-off task** needs no seat. Use your harness's own subagent. If the task needs another harness or may ask for permission, start the agent in a visible pane of the terminal the owner uses, never in the background: there nobody can answer a prompt, and the agent stops. It has no mailbox, so name a result file in its brief and read that file before you close the pane.
+
 ## Briefs and bead minimum
 
 - **One brief, one scope:** two workers never get the same files. Cite ratified decisions so builders do not repeat settled research; name the reviewer when review is required.

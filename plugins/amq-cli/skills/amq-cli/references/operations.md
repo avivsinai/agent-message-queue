@@ -298,6 +298,26 @@ bypass set changes the trust digest and asks again. Resume and seat replacement
 never confirm trust on their own. Unknown or suffixed bypass forms fail the
 adapter grammar.
 
+### Add a seat to a running launch
+
+On a running tmux, Rex, or Ghostty layout, from the project directory:
+
+```bash
+amq launch seat add --session collab --handle reviewer --role reviewer --dry-run
+amq launch seat add --session collab --handle reviewer --role reviewer
+```
+
+`--adapter <name>` replaces `--role` for a seat without a role file. The dry
+run prints the declaration digest and writes nothing. The add appends the seat
+to `.amq/launch.json`, which changes the plan, so the owner confirms trust
+again. The owner runs both commands in a terminal outside an agent session: a
+seat in the target session gets `caller_in_target_session`, and a seat in
+another session gets `context_mismatch`, also for the dry run.
+
+For an exited seat, `amq launch seat replace` starts a fresh conversation, and
+`amq launch seat remove` drops it after its handle leaves `.amq/launch.json`.
+See [Add one seat to a running launch](https://github.com/avivsinai/agent-message-queue/blob/main/docs/launch-api.md#add-one-seat-to-a-running-launch).
+
 ### Standalone wake interrupt safety
 
 Standalone wake keeps urgent interrupt notices and the bell without injecting
