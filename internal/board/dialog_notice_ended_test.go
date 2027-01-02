@@ -208,9 +208,9 @@ func TestAnsweredGrokPromptNoticeLeavesTheInbox(t *testing.T) {
 
 	t.Run("answered", func(t *testing.T) {
 		store, projectID := acquisitionTestStore(t)
-		state, entry := commitNotice(t, store, projectID)
+		_, entry := commitNotice(t, store, projectID)
 		held := opened.Add(17 * time.Minute)
-		state = commitDialog(t, store, projectID, entry, held, Result{Status: StatusOK, Roster: []RosterEntry{{
+		state := commitDialog(t, store, projectID, entry, held, Result{Status: StatusOK, Roster: []RosterEntry{{
 			Session: "s1", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", Dialog: &answered,
 		}}})
 		listed(t, state, held, 1)
@@ -224,9 +224,9 @@ func TestAnsweredGrokPromptNoticeLeavesTheInbox(t *testing.T) {
 
 	t.Run("doctor read failed", func(t *testing.T) {
 		store, projectID := acquisitionTestStore(t)
-		state, entry := commitNotice(t, store, projectID)
+		_, entry := commitNotice(t, store, projectID)
 		failed := opened.Add(18 * time.Minute)
-		state = commitDialog(t, store, projectID, entry, failed, Result{Status: StatusDegraded, ReadFailed: true, Roster: []RosterEntry{{
+		state := commitDialog(t, store, projectID, entry, failed, Result{Status: StatusDegraded, ReadFailed: true, Roster: []RosterEntry{{
 			Session: "s1", Handle: "worker", ValidHandle: true, PresenceSource: "notifier_live", LastReadAt: failed,
 		}}})
 		listed(t, state, failed, 1)
