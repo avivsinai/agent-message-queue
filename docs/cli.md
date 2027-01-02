@@ -3617,6 +3617,8 @@ Usage:
 
 Deregister an agent from a Claude Code Agent Team.
 
+Returns the agent's in-progress tasks to pending and unassigned first.
+
 Options:
   -agent-id string
         Agent ID to remove (required)

@@ -193,6 +193,16 @@ func (tc *TeamConfig) FindMemberByName(name string) *Member {
 	return nil
 }
 
+// FindMemberByAgentID returns the member with the given agent ID, or nil if not found.
+func (tc *TeamConfig) FindMemberByAgentID(agentID string) *Member {
+	for i := range tc.Members {
+		if tc.Members[i].AgentID == agentID {
+			return &tc.Members[i]
+		}
+	}
+	return nil
+}
+
 // RegisterMember adds a new member to the team config and writes it back.
 // Returns an error if a member with the same agent ID already exists.
 // Uses raw JSON round-tripping to preserve unknown fields in CC's config, and

@@ -200,7 +200,9 @@ func runSwarmLeave(args []string) error {
 	jsonFlag := fs.Bool("json", false, "Emit JSON output")
 
 	usage := usageWithFlags(fs, "amq swarm leave --team <name> --agent-id <id>",
-		"Deregister an agent from a Claude Code Agent Team.")
+		"Deregister an agent from a Claude Code Agent Team.",
+		"",
+		"Returns the agent's in-progress tasks to pending and unassigned first.")
 
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
@@ -215,18 +217,48 @@ func runSwarmLeave(args []string) error {
 		return UsageError("--agent-id is required")
 	}
 
+	cfg, err := swarm.LoadTeam(*teamFlag)
+	if err != nil {
+		return err
+	}
+	member := cfg.FindMemberByAgentID(*agentIDFlag)
+	if member == nil {
+		return fmt.Errorf("member with agent ID %q %w in team %q", *agentIDFlag, swarm.ErrNotFound, *teamFlag)
+	}
+	released, err := swarm.ReleaseTasks(*teamFlag, member.Name, *agentIDFlag)
+	if err != nil {
+		return err
+	}
 	if err := swarm.UnregisterMember(*teamFlag, *agentIDFlag); err != nil {
 		return err
 	}
 
 	if *jsonFlag {
+		releasedIDs := make([]string, 0, len(released))
+		for _, task := range released {
+			releasedIDs = append(releasedIDs, task.ID)
+		}
 		return writeJSON(os.Stdout, map[string]any{
-			"team":     *teamFlag,
-			"agent_id": *agentIDFlag,
-			"removed":  true,
+			"team":           *teamFlag,
+			"agent_id":       *agentIDFlag,
+			"removed":        true,
+			"released_tasks": releasedIDs,
 		})
 	}
 
+	for _, task := range released {
+		title := task.Title
+		if title == "" {
+			title = task.Subject
+		}
+		if title != "" {
+			if err := writeStdout("Released task %q: %q\n", task.ID, title); err != nil {
+				return err
+			}
+		} else if err := writeStdout("Released task %q\n", task.ID); err != nil {
+			return err
+		}
+	}
 	return writeStdout("Left team %q (agent_id=%s)\n", *teamFlag, *agentIDFlag)
 }
 
