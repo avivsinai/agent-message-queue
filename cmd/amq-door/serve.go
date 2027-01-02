@@ -531,12 +531,11 @@ func runUp(ctx context.Context, stderr io.Writer, noUpgrade bool) error {
 	}
 }
 
-// doorTLSConfig requires TLS 1.3 and prefers hybrid post-quantum key exchange
-// (X25519MLKEM768) so direct HTTPS listeners cannot be downgraded to TLS 1.2.
+// Direct listeners require hybrid key exchange even for TLS 1.3 clients.
 func doorTLSConfig(certificate *atomic.Pointer[tls.Certificate]) *tls.Config {
 	return &tls.Config{
 		MinVersion:       tls.VersionTLS13,
-		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 			return certificate.Load(), nil
 		},

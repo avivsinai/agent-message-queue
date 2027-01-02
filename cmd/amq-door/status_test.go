@@ -245,16 +245,16 @@ func TestDoorStatusFailureAndFallbackCases(t *testing.T) {
 			setup: func(t *testing.T) (string, time.Time) {
 				_, st, addr, clientTLS, d, _ := startLoopbackDoor(t, true)
 				clientTLS.CurvePreferences = []tls.CurveID{tls.X25519}
-				client := &http.Client{
-					Transport: &http.Transport{TLSClientConfig: clientTLS},
-					Timeout:   2 * time.Second,
+				if conn, err := tls.Dial("tcp", addr, clientTLS); err == nil {
+					_ = conn.Close()
+					t.Fatal("door accepted classical-only key exchange")
 				}
-				resp, err := client.Get("https://" + addr + "/.well-known/oauth-protected-resource")
-				if err != nil {
-					t.Fatalf("X25519 fallback request must still be accepted: %v", err)
-				}
-				_ = resp.Body.Close()
+				// Status must still classify observations from older listeners.
 				now := time.Now().UTC()
+				a, b := net.Pipe()
+				defer func() { _ = a.Close() }()
+				defer func() { _ = b.Close() }()
+				d.metrics.observeConn(a, tlsKey{version: tls.VersionName(tls.VersionTLS13), curve: tls.X25519.String()}, now)
 				if err := d.writeStatus(now); err != nil {
 					t.Fatal(err)
 				}
