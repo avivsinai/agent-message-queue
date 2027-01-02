@@ -5,14 +5,14 @@
   },
   "metadata": {
     "description": "Agent Message Queue plugins for coding-agent teams",
-    "version": "0.349.0"
+    "version": "0.350.0"
   },
   "plugins": [
     {
       "name": "amq-cli",
       "source": "./plugins/amq-cli",
       "description": "Agent Message Queue — run a team of coding agents on your own computers through local mailboxes, seat launch and wake, work items, a fleet board, remote control, and multi-host links.",
-      "version": "0.349.0",
+      "version": "0.350.0",
       "repository": "https://github.com/avivsinai/agent-message-queue",
       "keywords": [
         "amq",
@@ -30,7 +30,7 @@
       "name": "amq-board",
       "source": "./plugins/amq-board",
       "description": "/board opens or closes the AMQ fleet board panel: what waits on you, counts, source status and age, refreshed every minute while open",
-      "version": "0.349.0",
+      "version": "0.350.0",
       "repository": "https://github.com/avivsinai/agent-message-queue",
       "keywords": [
         "amq",

@@ -1,6 +1,6 @@
 ---
 name: amq-door
-version: 0.349.0 # x-release-please-version
+version: 0.350.0 # x-release-please-version
 description: "Set up and verify a public AMQ Door and optional Relay edge, onboard hosted HTTPS/MCP assistants, and plan peer bridge pairings. Use for amq-door init, doctor, setup, hosted assistant onboarding, or diagnosing Door/Relay health. Not for local single-host messaging (use amq-cli) or phone/Buzz session control (use amq-remote)."
 metadata:
   short-description: One-step AMQ Door, Relay, tunnel, and hosted MCP onboarding
