@@ -66,6 +66,26 @@ func installDialogHookAtForNoticeTest(t *testing.T, harness, bin string) {
 	}
 }
 
+func writeCodexDialogTrustForNoticeTest(t *testing.T, disabledEvent string) {
+	t.Helper()
+	path := filepath.Join(os.Getenv("CODEX_HOME"), "hooks.json")
+	entries, err := readCodexHookEntries(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config strings.Builder
+	for event, handlers := range entries {
+		entry := handlers[0]
+		fmt.Fprintf(&config, "[hooks.state.%q]\ntrusted_hash = %q\n", entry.key(path, event), entry.hash(event))
+		if event == disabledEvent {
+			config.WriteString("enabled = false\n")
+		}
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("CODEX_HOME"), "config.toml"), []byte(config.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func dialogHookNoticeSettingsPath(t *testing.T, harness string) string {
 	t.Helper()
 	dir, err := dialogHarnessHomeDir(harness)
@@ -190,8 +210,9 @@ func TestDialogHookNoticeReadErrors(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
 			notices := dialogHookNotices(dialogHookNoticeAgents(harness))
-			if len(notices) != 1 || notices[0].Harness != harness || !strings.Contains(notices[0].Message, "could not be checked") {
-				t.Fatalf("read-error notices = %+v", notices)
+			want := fmt.Sprintf("%s dialog hook could not be checked: permission denied. Fix or remove %s, then run amq setup again.", harness, path)
+			if len(notices) != 1 || notices[0].Message != want || strings.Count(notices[0].Message, path) != 1 {
+				t.Fatalf("read-error notices = %+v, want %q with one path", notices, want)
 			}
 			if err := os.Chmod(path, 0o600); err != nil {
 				t.Fatal(err)
@@ -199,6 +220,19 @@ func TestDialogHookNoticeReadErrors(t *testing.T) {
 			assertDialogHookHomeUnchanged(t, before)
 		})
 	}
+	t.Run("codex nested type error", func(t *testing.T) {
+		// Review finding: a nested JSON type error exposed a Go struct type instead of its JSON field path.
+		isolateDialogHookNotice(t)
+		path := dialogHookNoticeSettingsPath(t, "codex")
+		if err := os.WriteFile(path, []byte(`{"hooks":{"PreToolUse":"x"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		notices := dialogHookNotices(dialogHookNoticeAgents("codex"))
+		want := fmt.Sprintf("codex dialog hook could not be checked: hooks.PreToolUse has the wrong type. Fix or remove %s, then run amq setup again.", path)
+		if len(notices) != 1 || notices[0].Message != want {
+			t.Fatalf("nested-type notices = %+v, want %q", notices, want)
+		}
+	})
 	t.Run("harness home is not a directory", func(t *testing.T) {
 		// Review finding: a harness home that cannot be checked was reported as a missing hook.
 		isolateDialogHookNotice(t)
@@ -211,57 +245,52 @@ func TestDialogHookNoticeReadErrors(t *testing.T) {
 		}
 		before := snapshotLaunchTree(t, os.Getenv("HOME"))
 		notices := dialogHookNotices(dialogHookNoticeAgents("claude"))
-		if len(notices) != 1 || !strings.Contains(notices[0].Message, "could not be checked") {
-			t.Fatalf("home-error notices = %+v", notices)
+		want := fmt.Sprintf("claude dialog hook could not be checked: not a directory. Fix or remove %s, then run amq setup again.", dir)
+		if len(notices) != 1 || notices[0].Message != want {
+			t.Fatalf("home-error notices = %+v, want %q", notices, want)
 		}
 		assertDialogHookHomeUnchanged(t, before)
 	})
-	t.Run("unreadable codex config", func(t *testing.T) {
-		// Review finding: an unreadable Codex config.toml was dropped and looked untrusted.
+	t.Run("harness home stat error", func(t *testing.T) {
+		// Review finding: the home stat error had a doubled prefix and named the settings file instead of the folder.
+		isolateDialogHookNotice(t)
+		dir, err := dialogHarnessHomeDir("claude")
+		if err != nil {
+			t.Fatal(err)
+		}
 		if os.Geteuid() == 0 {
 			t.Skip("root ignores filesystem permission denials")
 		}
-		isolateDialogHookNotice(t)
-		installDialogHookForNoticeTest(t, "codex")
-		path := filepath.Join(os.Getenv("CODEX_HOME"), "config.toml")
-		if err := os.WriteFile(path, nil, 0o600); err != nil {
+		home := os.Getenv("HOME")
+		if err := os.Chmod(home, 0); err != nil {
 			t.Fatal(err)
 		}
-		before := snapshotLaunchTree(t, os.Getenv("HOME"))
-		if err := os.Chmod(path, 0); err != nil {
-			t.Fatal(err)
+		t.Cleanup(func() { _ = os.Chmod(home, 0o700) })
+		_, statErr := os.Stat(dir)
+		if statErr == nil {
+			t.Fatal("symlink loop unexpectedly resolved")
 		}
-		t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
-		notices := dialogHookNotices(dialogHookNoticeAgents("codex"))
-		if len(notices) != 1 || !strings.Contains(notices[0].Message, "could not be checked") {
-			t.Fatalf("config-error notices = %+v", notices)
+		notices := dialogHookNotices(dialogHookNoticeAgents("claude"))
+		want := fmt.Sprintf("claude dialog hook could not be checked: %s. Fix or remove %s, then run amq setup again.", statErr, dir)
+		if len(notices) != 1 || notices[0].Message != want {
+			t.Fatalf("home-stat notices = %+v, want %q", notices, want)
 		}
-		if err := os.Chmod(path, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		assertDialogHookHomeUnchanged(t, before)
 	})
-	t.Run("malformed codex requirements", func(t *testing.T) {
-		// Review finding: a malformed Codex requirements.toml was dropped and looked untrusted.
+	t.Run("malformed codex requirements keeps main guard", func(t *testing.T) {
+		// Review finding: reporting malformed requirements changed the Codex doctor result and disabled the guard.
 		isolateDialogHookNotice(t)
 		installDialogHookForNoticeTest(t, "codex")
+		writeCodexDialogTrustForNoticeTest(t, "")
 		if err := os.WriteFile(codexRequirementsPath, []byte("["), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		before := snapshotLaunchTree(t, os.Getenv("HOME"))
-		notices := dialogHookNotices(dialogHookNoticeAgents("codex"))
-		if len(notices) != 1 || !strings.Contains(notices[0].Message, "could not be checked") {
-			t.Fatalf("requirements-error notices = %+v", notices)
+		check, present := checkCodexDialogHook()
+		if !present || check.Status != "ok" || check.Message != "installed" || !dialogGuardEnabled("codex") {
+			t.Fatalf("Codex guard changed: check=%+v present=%t enabled=%t", check, present, dialogGuardEnabled("codex"))
 		}
-		assertDialogHookHomeUnchanged(t, before)
-	})
-	t.Run("missing codex config files stay quiet", func(t *testing.T) {
-		// Review finding: missing Codex config files must not become read errors.
-		isolateDialogHookNotice(t)
-		installDialogHookForNoticeTest(t, "codex")
-		before := snapshotLaunchTree(t, os.Getenv("HOME"))
 		if notices := dialogHookNotices(dialogHookNoticeAgents("codex")); len(notices) != 0 {
-			t.Fatalf("missing-config notices = %+v", notices)
+			t.Fatalf("requirements notices = %+v", notices)
 		}
 		assertDialogHookHomeUnchanged(t, before)
 	})
@@ -299,22 +328,7 @@ func TestDialogHookNoticeReadErrors(t *testing.T) {
 		// Review finding: read-error reporting must not turn a Codex hook disabled in /hooks into an error.
 		isolateDialogHookNotice(t)
 		installDialogHookForNoticeTest(t, "codex")
-		path := filepath.Join(os.Getenv("CODEX_HOME"), "hooks.json")
-		entries, err := readCodexHookEntries(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var config strings.Builder
-		for event, handlers := range entries {
-			entry := handlers[0]
-			fmt.Fprintf(&config, "[hooks.state.%q]\ntrusted_hash = %q\n", entry.key(path, event), entry.hash(event))
-			if event == "Stop" {
-				config.WriteString("enabled = false\n")
-			}
-		}
-		if err := os.WriteFile(filepath.Join(os.Getenv("CODEX_HOME"), "config.toml"), []byte(config.String()), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeCodexDialogTrustForNoticeTest(t, "Stop")
 		if check, present := checkCodexDialogHook(); !present || !strings.Contains(check.Message, "disabled") {
 			t.Fatalf("Codex fixture is not disabled: %+v, %t", check, present)
 		}

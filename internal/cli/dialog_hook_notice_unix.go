@@ -24,7 +24,7 @@ func dialogHookStatus(harness string) (string, bool, error) {
 	case "absent":
 		return settings, true, nil
 	default:
-		return settings, false, errors.New(state)
+		return dir, false, errors.New(state)
 	}
 	checks := map[string]func() (doctorCheck, bool){
 		"claude": func() (doctorCheck, bool) { return claudeDialogHookCheck(dialogguard.ClaudeVersion{}, false) },

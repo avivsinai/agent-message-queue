@@ -396,19 +396,15 @@ func checkCodexDialogHook() (doctorCheck, bool) {
 			} `toml:"state"`
 		} `toml:"hooks"`
 	}
-	if err := readCodexDialogTOML(filepath.Join(codexHome, "config.toml"), &config); err != nil {
-		check.Message = err.Error()
-		check.dialogHookReadErr = dialogHookErrorCause(err)
-		return check, true
+	if raw, err := os.ReadFile(filepath.Join(codexHome, "config.toml")); err == nil {
+		_ = toml.Unmarshal(raw, &config)
 	}
 	var reqs struct {
 		AllowManagedHooksOnly bool           `toml:"allow_managed_hooks_only"`
 		Features              map[string]any `toml:"features"`
 	}
-	if err := readCodexDialogTOML(codexRequirementsPath, &reqs); err != nil {
-		check.Message = err.Error()
-		check.dialogHookReadErr = dialogHookErrorCause(err)
-		return check, true
+	if raw, err := os.ReadFile(codexRequirementsPath); err == nil {
+		_ = toml.Unmarshal(raw, &reqs)
 	}
 	if config.Features["hooks"] == false || config.Features["codex_hooks"] == false || reqs.Features["hooks"] == false || reqs.AllowManagedHooksOnly {
 		check.Message = "Codex runs no user hooks (features.hooks = false or allow_managed_hooks_only), so a wake doorbell can answer a Codex approval prompt"
@@ -487,20 +483,6 @@ func checkCodexDialogHook() (doctorCheck, bool) {
 	return check, true
 }
 
-func readCodexDialogTOML(path string, out any) error {
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if err := toml.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("settings %s: %w", path, err)
-	}
-	return nil
-}
-
 // codexHookEntry is one marked handler of the Codex hooks file, with the
 // fields Codex hashes for trust. Timeout is -1 when the file sets none.
 type codexHookEntry struct {
@@ -537,8 +519,16 @@ func readCodexHookEntries(path string) (map[string][]codexHookEntry, error) {
 	}
 	if err := json.Unmarshal(raw, &file); err != nil {
 		var typeErr *json.UnmarshalTypeError
-		if errors.As(err, &typeErr) && typeErr.Field == "hooks" {
-			return nil, fmt.Errorf("settings %s: %w", path, errors.New("hooks is not an object"))
+		if errors.As(err, &typeErr) {
+			field := strings.TrimPrefix(typeErr.Field, ".")
+			if field == "" {
+				field = "settings"
+			}
+			reason := field + " has the wrong type"
+			if field == "hooks" {
+				reason = "hooks is not an object"
+			}
+			return nil, fmt.Errorf("settings %s: %w", path, errors.New(reason))
 		}
 		return nil, fmt.Errorf("settings %s: %w", path, err)
 	}

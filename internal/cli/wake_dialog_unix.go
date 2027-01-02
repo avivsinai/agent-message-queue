@@ -1025,7 +1025,7 @@ func describeMissingDir(path string) string {
 	case os.IsNotExist(err):
 		return "absent"
 	case err != nil:
-		return "stat: " + err.Error()
+		return err.Error()
 	default:
 		return "not a directory"
 	}
