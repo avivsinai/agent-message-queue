@@ -176,7 +176,11 @@ Interrupting this verification leaves the login unit untouched.
 Install resolves the login route without the shell's AMQ pins, prints the
 session and project, and checks every notice handle against that session's
 roster. Select a named session with `--session NAME`. An invalid name exits 2
-and a missing session exits 3. Install looks up `amq` on the service PATH.
+and a missing session exits 3. If the session directory exists without
+`meta/config.json`, create the missing config and keep its existing
+mailboxes with `amq init --root .agent-mail/<session> --agents floor` from
+the project root. Do not use `--add`: it requires an existing config.
+Install looks up `amq` on the service PATH.
 The service PATH is the install command's PATH, with the installed binary's
 directory first and duplicate directories removed. Reinstalling refreshes it.
 

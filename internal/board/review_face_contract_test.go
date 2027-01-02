@@ -75,7 +75,7 @@ func TestWeeklyQuotaAndPreLimitFallback(t *testing.T) {
 	a = AccountUsage{Key: "claude:team", Harness: usage.Claude, Kind: usage.KindSubscription, Active: true, Limits: []usage.Limit{{Kind: "reached", Name: "five_hour", AsOf: now}}}
 	view.Accounts = []AccountUsage{a}
 	page = buildCostPage(view, now)
-	fallback := "Claude does not send its plan use to the board yet."
+	fallback := claudeNoWindowNumbers
 	if len(page.Limits) != 1 || strings.Count(page.Limits[0].Lines[0].Text+page.Limits[0].Lines[1].Text, fallback) != 1 {
 		t.Fatalf("rejection joins the terminal-relay fallback: %+v", page.Limits)
 	}
