@@ -64,6 +64,8 @@ Every coder dispatch must carry `task:<id>`. Every review of a coder delivery mu
 amq reply --id <review-request-id> --kind review_response --labels task:<id> --context '{"event":"reviewed","task":"<id>","verdict":"pass|fix|takeover","round":N,"findings":[{"sev":"high|med|low","miss":"X1..X8","in_brief":true|false,"summary":"The error path is untested."}],"false_done":true|false}' --body "..."
 ```
 
+When a fix round is caused only by a brief change and not by a coder miss, set `"brief_changed":"<message-id>"` in the `reviewed` context to the id of the message that changed the brief, keep `findings` empty and set `false_done` false. The referenced message must exist in the board's retained history, carry the same task tag in the same message scope, and be sent after the later of the delivery message's send time and the time of the previous review of a different round, and before the current review. A delivery message, whether typed or a legacy `handoff` or `review_request`, is never a valid reference. Every ordinary `task:` label on the reference must name the same task. A message outside retained history, a message sent by any seat with a delivery processed before the review, or any other failed check makes the round ordinary rework. For a verified reference, the board does not add a coder rework round, reports the mark in `brief_changed_rounds`, and keeps the task awaiting review until a later pass.
+
 A finding's optional `summary` uses the task-tag reference: one plain-text
 line of at most 120 Unicode code points. Do not include file paths, code,
 backtick markup, control characters, or bidi formatting characters. Omit it if you

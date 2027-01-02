@@ -79,19 +79,20 @@
     <div class="card status-table-wrap" role="region" aria-labelledby="usage-models-heading" tabindex="0">
       <table class="status-table usage-table usage-models-table">
         <caption>Outcome quality <span class="usage-row-note">n = delivered tasks</span></caption>
-        <thead><tr><th scope="col">Model</th><th scope="col">Confirmed</th><th scope="col">First pass</th><th scope="col">Rework</th><th scope="col">Takeover</th><th scope="col">Escapes</th><th scope="col">False done</th><th scope="col">Cost / accepted</th></tr></thead>
+        <thead><tr><th scope="col">Model</th><th scope="col">Confirmed</th><th scope="col">First pass</th><th scope="col">Rework</th><th scope="col">Brief changes</th><th scope="col">Takeover</th><th scope="col">Escapes</th><th scope="col">False done</th><th scope="col">Cost / accepted</th></tr></thead>
         <tbody>{{range $model := $page.Models}}
           <tr class="usage-model-row">
             <th scope="row"><span class="usage-row-label">{{$model.Name}}</span><span class="usage-row-note">team {{$model.Team}} · size {{$model.Size}}</span><span class="usage-row-note">n={{$model.Delivered}} delivered</span></th>
             <td><strong>{{$model.Attribution.Value}}</strong><span class="usage-row-note">{{$model.Attribution.Detail}}</span></td>
             <td><strong>{{$model.FirstPass.Value}}</strong><span class="usage-row-note">{{$model.FirstPass.Detail}}</span></td>
             <td><strong>{{$model.Rework.Value}}</strong><span class="usage-row-note">{{$model.Rework.Detail}}</span></td>
+            <td><strong>{{$model.BriefChanged.Value}}</strong><span class="usage-row-note">{{$model.BriefChanged.Detail}}</span></td>
             <td><strong>{{$model.Takeover.Value}}</strong><span class="usage-row-note">{{$model.Takeover.Detail}}</span></td>
             <td><strong>{{$model.Escapes.Value}}</strong><span class="usage-row-note">{{$model.Escapes.Detail}}</span></td>
             <td><strong>{{$model.FalseDone.Value}}</strong><span class="usage-row-note">{{$model.FalseDone.Detail}}</span></td>
             <td><strong>{{$model.Cost.Value}}</strong>{{with $model.Cost.Detail}}<span class="usage-row-note">{{.}}</span>{{end}}</td>
           </tr>
-          <tr class="usage-miss-row"><td colspan="8">
+          <tr class="usage-miss-row"><td colspan="9">
             {{if $model.Misses}}<details class="usage-disclosure"><summary>Top miss types for {{$model.Name}}</summary>
               <ol class="usage-miss-list">{{range $miss := $model.Misses}}
                 <li><h3 class="usage-miss-title"><span class="usage-miss-code">{{$miss.Code}}</span> {{$miss.Label}} <span class="usage-row-note">{{$miss.Count}}</span></h3>

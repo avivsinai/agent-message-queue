@@ -78,6 +78,8 @@ type ModelQuality struct {
 	DeclaredUnconfirmedN *int            `json:"declared_unconfirmed_n"`
 	Tasks                ModelTaskCounts `json:"tasks"`
 	Rates                ModelRates      `json:"rates"`
+	BriefChangedRounds   int             `json:"brief_changed_rounds"`
+	BriefChangedRejected int             `json:"brief_changed_rejected"`
 	CostPerAccepted      ModelCost       `json:"cost_per_accepted"`
 	Tagged               []ModelMiss     `json:"tagged"`
 }
@@ -165,6 +167,7 @@ type modelQualityRow struct {
 	Attribution      modelMetric
 	FirstPass        modelMetric
 	Rework           modelMetric
+	BriefChanged     modelMetric
 	Takeover         modelMetric
 	Escapes          modelMetric
 	FalseDone        modelMetric
@@ -263,11 +266,13 @@ func modelsViewPage(m Model) modelsPage {
 			Attribution: modelsAttribution(model),
 			FirstPass:   modelsRate(model.Rates.FirstPass, model.Tasks, fmt.Sprintf("%d passed first", model.Tasks.PassFirst)),
 			Rework:      modelsRework(model.Rates.ReworkRoundsMean, model.Tasks),
-			Takeover:    modelsRate(model.Rates.Takeover, model.Tasks, fmt.Sprintf("%d takeover", model.Tasks.Takeover)),
-			Escapes:     modelsRate(model.Rates.Escape, model.Tasks, fmt.Sprintf("%d escapes", model.Tasks.Escapes)),
-			FalseDone:   modelsRate(model.Rates.FalseDone, model.Tasks, fmt.Sprintf("%d false done", model.Tasks.FalseDone)),
-			Cost:        modelsCost(model.CostPerAccepted),
-			Misses:      make([]modelMissView, 0, len(model.Tagged)),
+			BriefChanged: modelMetric{Value: fmt.Sprintf("%d %s", model.BriefChangedRounds,
+				modelHistoryPlural(model.BriefChangedRounds, "round"))},
+			Takeover:  modelsRate(model.Rates.Takeover, model.Tasks, fmt.Sprintf("%d takeover", model.Tasks.Takeover)),
+			Escapes:   modelsRate(model.Rates.Escape, model.Tasks, fmt.Sprintf("%d escapes", model.Tasks.Escapes)),
+			FalseDone: modelsRate(model.Rates.FalseDone, model.Tasks, fmt.Sprintf("%d false done", model.Tasks.FalseDone)),
+			Cost:      modelsCost(model.CostPerAccepted),
+			Misses:    make([]modelMissView, 0, len(model.Tagged)),
 		}
 		for _, miss := range model.Tagged {
 			view := modelMissView{
@@ -495,6 +500,7 @@ func writeModelsText(b *strings.Builder, m Model) {
 			value modelMetric
 		}{
 			{"First pass", model.FirstPass}, {"Rework", model.Rework},
+			{"Brief changes", model.BriefChanged},
 			{"Takeover", model.Takeover}, {"Escapes", model.Escapes},
 			{"False done", model.FalseDone}, {"Cost per accepted task", model.Cost},
 		} {

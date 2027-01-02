@@ -27,6 +27,10 @@
     "openLinkWire.ClientData",
     "openLinkWire.Authenticator",
     "openLinkWire.Signature",
+    "modelEventContext.BriefChanged",
+    "ModelTask.BriefChangedRounds",
+    "ModelQuality.BriefChangedRounds",
+    "ModelQuality.BriefChangedRejected",
     "startup_hold"
   ],
   "paths": {

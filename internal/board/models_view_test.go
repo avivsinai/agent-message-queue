@@ -45,8 +45,8 @@ func TestModelsHTMLUsesFrozenJSONContract(t *testing.T) {
 		"Delivery outcomes and cost by model, team and task size",
 		"Model history is complete.", "Unmatched messages: 4%",
 		"example/large", "team alpha · size all", "n=24 delivered",
-		"20 of 24 confirmed", "4 declared unconfirmed",
-		">58.3%</strong>", "n=24 (0 awaiting review) · 14 passed first", ">1.6 rounds</strong>",
+		"20 of 24 confirmed", "4 declared unconfirmed", "Brief changes",
+		">58.3%</strong>", "n=24 (0 awaiting review) · 14 passed first", ">1.6 rounds</strong>", ">2 rounds</strong>",
 		">4.2%</strong>", "n=24 (0 awaiting review) · 1 takeover", ">8.3%</strong>", "n=24 (0 awaiting review) · 2 escapes",
 		"n=24 (0 awaiting review) · 1 false done", ">$1.85</strong>", "lower bound · some turns unpriced",
 		"example/small", ">100%</strong>", ">1 round</strong>", ">0%</strong>", ">$0.42</strong>",
@@ -96,6 +96,7 @@ func TestModelsTextAndJSONShareFixtureData(t *testing.T) {
 		"Attribution: 20 of 24 confirmed (4 declared unconfirmed)",
 		"First pass: 58.3% (n=24 (0 awaiting review) · 14 passed first)",
 		"Rework: 1.6 rounds (n=24 (0 awaiting review))",
+		"Brief changes: 2 rounds",
 		"Cost per accepted task: $1.85 (lower bound · some turns unpriced)",
 		"X1 Tests missing or weak: 7 findings",
 		"t-example-3 · fedcba987654 · fix · med severity · in brief · team alpha · repo example-repo",
@@ -124,7 +125,7 @@ func TestModelsTextAndJSONShareFixtureData(t *testing.T) {
 	}
 	for _, wanted := range []string{
 		`"first_pass":null`, `"usd":null`, `"repo":"example-repo"`,
-		`"confirmed_n":20`, `"declared_unconfirmed_n":4`,
+		`"confirmed_n":20`, `"declared_unconfirmed_n":4`, `"brief_changed_rounds":2`, `"brief_changed_rejected":1`,
 		`"lead_verdict":"fix"`, `"sev":"med"`, `"in_brief":true`,
 	} {
 		if !strings.Contains(string(data), wanted) {

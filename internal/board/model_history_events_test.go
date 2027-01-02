@@ -1,8 +1,11 @@
 package board
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 func TestParseModelEventsPreservesTypedEvidence(t *testing.T) {
@@ -39,6 +42,85 @@ func TestParseModelEventsPreservesTypedEvidence(t *testing.T) {
 	}})
 	if err != nil || audited.kind != modelEventAudited || audited.sha != sha {
 		t.Fatalf("audit evidence = %#v, %v", audited, err)
+	}
+}
+
+func TestParseModelEventAcceptsBriefChangedReference(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		value any
+	}{
+		{name: "message id", value: "change-message"},
+		{name: "legacy true", value: true},
+		{name: "legacy false", value: false},
+		{name: "empty reference", value: ""},
+		{name: "non-string reference", value: 17},
+		{name: "null reference", value: nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := parseModelEvent(Message{ID: "review-one", From: "alpha-lead", Created: "2026-01-02T03:04:05Z", Context: map[string]any{
+				"event": "reviewed", "task": "t-one", "verdict": "fix", "round": 1, "false_done": false, "findings": []any{}, "brief_changed": test.value,
+			}})
+			if err != nil {
+				t.Fatalf("review stayed unreadable: %v", err)
+			}
+		})
+	}
+}
+
+// Review finding: a false-done mark never reaches verified-review handling.
+func TestParseModelEventIgnoresInapplicableBriefChangedReference(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		context   map[string]any
+		verdict   string
+		falseDone bool
+		findings  int
+	}{
+		{name: "pass verdict", context: map[string]any{"event": "reviewed", "task": "t-one", "verdict": "pass", "round": 1, "false_done": false, "findings": []any{}, "brief_changed": "change-message"}, verdict: "pass"},
+		{name: "findings present", context: map[string]any{"event": "reviewed", "task": "t-one", "verdict": "fix", "round": 1, "false_done": false, "findings": []any{map[string]any{"sev": "high", "miss": "X1", "in_brief": true}}, "brief_changed": "change-message"}, verdict: "fix", findings: 1},
+		{name: "false done", context: map[string]any{"event": "reviewed", "task": "t-one", "verdict": "fix", "round": 1, "false_done": true, "findings": []any{}, "brief_changed": "change-message"}, verdict: "fix", falseDone: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			event, err := parseModelEvent(Message{ID: "review-one", Kind: "review_response", From: "alpha-lead", Created: "2026-01-02T03:04:05Z", Context: test.context})
+			if err != nil {
+				t.Fatalf("review was dropped: %v", err)
+			}
+			if event.verdict != test.verdict || event.falseDone != test.falseDone || len(event.findings) != test.findings || event.briefChanged != "" {
+				t.Fatalf("review evidence = %#v", event)
+			}
+		})
+	}
+}
+
+func TestOlderModelEventDecoderIgnoresBriefChangedReference(t *testing.T) {
+	// This is the reviewed subset of the wire struct before the reference existed.
+	var wire struct {
+		Event     string                   `json:"event"`
+		Task      string                   `json:"task"`
+		Verdict   string                   `json:"verdict"`
+		Round     *int                     `json:"round"`
+		FalseDone *bool                    `json:"false_done"`
+		Findings  *[]modelEventFindingJSON `json:"findings"`
+	}
+	raw := []byte("---json\n" + `{"schema":1,"id":"review-one","from":"alpha-lead","to":["alpha-1"],"created":"2026-01-02T03:04:05Z","context":{"event":"reviewed","task":"t-one","verdict":"fix","round":1,"false_done":false,"findings":[{"sev":"high","miss":"X1","in_brief":true}],"brief_changed":"change-message"}}` + "\n---\nbody\n")
+	message, err := format.ParseMessage(raw)
+	if err != nil {
+		t.Fatalf("read message: %v", err)
+	}
+	data, err := json.Marshal(message.Header.Context)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		t.Fatalf("older decoder refused the added member: %v", err)
+	}
+	if wire.Event != "reviewed" || wire.Task != "t-one" || wire.Verdict != "fix" || wire.Round == nil || *wire.Round != 1 || wire.FalseDone == nil || *wire.FalseDone || wire.Findings == nil || len(*wire.Findings) != 1 {
+		t.Fatalf("older decoder changed known fields: %#v", wire)
+	}
+	finding := (*wire.Findings)[0]
+	if finding.Severity != "high" || finding.Miss != "X1" || finding.InBrief == nil || !*finding.InBrief {
+		t.Fatalf("older decoder changed the finding: %#v", finding)
 	}
 }
 
@@ -86,7 +168,7 @@ func TestParseModelEventRejectsIncompleteOrConflictingTypedEvidence(t *testing.T
 		"bad evidence":   {"event": "reviewed", "task": "t-one", "verdict": "pass", "round": 1.5, "false_done": false, "findings": []any{}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := parseModelEvent(Message{ID: "bad-one", Created: "2026-01-02T03:04:05Z", Context: context}); err == nil {
+			if _, err := parseModelEvent(Message{ID: "bad-one", Kind: "review_response", From: "alpha-lead", Created: "2026-01-02T03:04:05Z", Context: context}); err == nil {
 				t.Fatal("incomplete typed event was accepted")
 			}
 		})

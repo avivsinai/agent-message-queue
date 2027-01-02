@@ -82,6 +82,8 @@ type ModelTask struct {
 	FalseDone    bool       `json:"false_done"`
 	Cost         ModelCost  `json:"cost"`
 	Audited      bool       `json:"audited"`
+
+	BriefChangedRounds int `json:"brief_changed_rounds"`
 	// Private scope and owner roots keep same-named tasks and cost joins
 	// session-local without exposing checkout paths in public JSON.
 	key                modelTaskKey
@@ -92,6 +94,7 @@ type ModelTask struct {
 	// fix and takeover retain any review cycle, not only the final verdict,
 	// for aggregation. They are internal evidence, not additional JSON fields.
 	fix, takeover bool
+	briefRejected int
 }
 
 // modelUnclearDelivery keeps the first recorded delivery of a task whose event
