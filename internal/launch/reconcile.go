@@ -591,7 +591,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	}
 	result.Authority = authority
 	if request.DryRun {
-		request.ConfirmTrust = nil
+		if request.TrustStore != nil {
+			request.ConfirmTrust = nil
+		}
 		request.ConfirmRebind = nil
 	}
 	trusted, reason, err := ensurePlanTrust(request, plan, trust)
@@ -2278,7 +2280,11 @@ func withAdapterExecution(cfg ProjectConfig, adapters map[string]HarnessAdapter,
 
 func ensurePlanTrust(request ReconcileRequest, plan Plan, trust planTrust) (bool, string, error) {
 	if request.TrustStore == nil {
-		return false, "", nil
+		if request.ConfirmTrust == nil {
+			return false, "", nil
+		}
+		confirmed, err := request.ConfirmTrust(plan, trust.current)
+		return confirmed, "trust_confirmation_unavailable", err
 	}
 	_, trusted, err := request.TrustStore.loadForDigests(trust.current, trust.exact)
 	if err != nil {

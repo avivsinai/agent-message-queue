@@ -311,6 +311,7 @@ Usage:
   amq launch [options]
 
 Reconcile one existing AMQ session from the committed launch declaration.
+--ask-owner only creates or reuses a signed Inbox request. --trust-digest admits the exact approved digest and requires --json.
 Guide: docs/launch-api.md. Recovery: docs/launch-recovery.md.
 Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.
 Direct launch reconciliation, including --dry-run and --resume-only, reports missing dialog hooks for declared Claude, Codex, or Cursor seats in dialog_hooks. Launch never installs them.
@@ -325,6 +326,8 @@ Options:
         Public ApplyRequestV1 file, or - for stdin (requires --json)
   -approve-pi
         Pass pi --approve for this launch after checking the saved project trust decision
+  -ask-owner
+        Create or reuse a signed Inbox launch request without starting seats
   -dry-run
         Validate and print the plan without leases, trust writes, journals, tickets, or backend creation
   -fresh
@@ -359,6 +362,8 @@ Options:
         Named session to launch or resume
   -strict
         Error on unknown handles (default: send and reply warn)
+  -trust-digest string
+        Approve exactly this plan digest after a signed Inbox request (requires --json)
 
 Subcommands:
   close  Close a vacant managed layout and release its binding.

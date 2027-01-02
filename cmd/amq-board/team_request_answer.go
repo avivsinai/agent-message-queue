@@ -280,6 +280,9 @@ func deliverTeamRequestStartupNotice(ctx context.Context, store board.Store, env
 
 func deliverTeamRequestResultLocked(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, outcome, body string, startup bool) error {
 	requester := record.TeamRequest.Requester
+	if requester.Handle == thread.HumanHandle {
+		return nil
+	}
 	_, pinned, err := resolveBoardSelection(ctx, env, boardSelection{root: requester.Root, me: thread.HumanHandle})
 	if err != nil {
 		return errors.New("requester route unavailable")
@@ -293,6 +296,9 @@ func deliverTeamRequestResultLocked(ctx context.Context, store board.Store, env 
 		return err
 	}
 	name := record.TeamRequest.Request.Name
+	if record.TeamRequest.Launch != nil {
+		name = record.TeamRequest.Launch.Session
+	}
 	subject := fmt.Sprintf("Team request %s: %s", name, outcome)
 	if body == "" {
 		body = fmt.Sprintf("Team request %s for %s: %s.\n", record.ActionID, name, outcome)

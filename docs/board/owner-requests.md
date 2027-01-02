@@ -58,6 +58,18 @@ approved, denied, expired and spent records as read-only history. Unreadable
 state is unavailable, not an empty list; excluded records contribute only a
 count, without foreign identities.
 
+A `team.launch` request comes from `amq launch --session NAME --ask-owner`.
+The requester starts no seat and saves no launch trust. The card shows the
+complete terminal trust text and requires a passkey for Approve or Decline;
+there is no Acknowledge or Check again option. Its signature binds the request
+ID, project root, session, live-seat policy, exact plan digest, complete
+question, and AMQ executable path. Approve runs the ordinary launch with
+`--trust-digest DIGEST --json` and optional `--on-live keep`. The result is
+`Started` or the saved refusal and next step. Declaration drift, a different
+board AMQ path, expiry, Decline, and replay of an answered request start
+nothing. The board journals the pre-exec reservation and committed outcome;
+an uncertain execution is not run again by a second answer.
+
 `--view requests --json` includes the same non-nil `tool_approvals` object as
 full model JSON. Every approval entry omits its private harness-session
 identifier after exact membership verification. A native binding must also

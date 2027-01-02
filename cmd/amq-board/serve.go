@@ -53,6 +53,9 @@ func wireOwnerActions(ctx context.Context, live *board.Live, store board.Store, 
 		return boardPermlearnWriteDigest(state, q)
 	}
 	live.TeamCreateDigest = func(ctx context.Context, q board.AnswerRequest) (string, error) {
+		if q.Action == board.ActionTeamLaunch {
+			return store.TeamLaunchSignoffDigest(q, store.BaseRootID, pinned.Now())
+		}
 		return store.TeamRequestSignoffDigest(q, store.BaseRootID, pinned.Now())
 	}
 	live.Gate = ownerGate(ctx, store, pinned, gateApprovals)
