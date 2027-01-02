@@ -37,7 +37,7 @@ func TestLaunchChecksSeatGateWithRealBinary(t *testing.T) {
 		if exit != ExitSuccess {
 			t.Fatalf("exit=%d stderr=%s stdout=%s", exit, stderr, stdout)
 		}
-		var result launch.ReconcileResult
+		var result launchResultOutput
 		decodeRealLaunchJSON(t, stdout, &result)
 		if result.Reason != "" || len(result.Agents) != 1 || result.Agents[0].Reason != "identity_contract_unsupported" {
 			t.Fatalf("launch did not reach ordinary adapter validation: %#v", result)
@@ -55,7 +55,7 @@ func TestLaunchChecksSeatGateWithRealBinary(t *testing.T) {
 		if exit != ExitActionRequired {
 			t.Fatalf("exit=%d stderr=%s stdout=%s", exit, stderr, stdout)
 		}
-		var result launch.ReconcileResult
+		var result launchResultOutput
 		decodeRealLaunchJSON(t, stdout, &result)
 		if result.Reason != "gate_adapter_unavailable" || len(result.Agents) != 1 || result.Agents[0].Handle != "codex" {
 			t.Fatalf("gate refusal = %#v", result)

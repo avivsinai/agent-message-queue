@@ -106,7 +106,7 @@ func TestCompatibilityFloorAndEndToEndMatrix(t *testing.T) {
 		}
 		stdout, stderr, exit = runRealAMQWithExit(t, amqBinary, fixture.project, append(env, "CLAUDE_CODE_SESSION_ID=coordinator-agent"),
 			"launch", "--session", "collab", "--resume-only", "--json")
-		var result launch.ReconcileResult
+		var result launchResultOutput
 		decodeRealLaunchJSON(t, stdout, &result)
 		if exit != ExitActionRequired || result.Reason != "untrusted_config_digest" || len(result.TrustAreas) != 0 || result.Detail != "" {
 			t.Fatalf("coordinator resume after Apply = exit %d, %s, stderr=%s", exit, stdout, stderr)

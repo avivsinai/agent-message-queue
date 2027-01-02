@@ -57,8 +57,11 @@ func TestTeamCreatePlanFieldsClassifiedPrivate(t *testing.T) {
 			t.Errorf("teamCreatePlan.%s is classified public", field.Name)
 		}
 	}
-	if public, classified := reviewed.TeamCreatePlan["Repository.ProjectRoot"]; !classified || public {
-		t.Errorf("teamCreatePlan.Repository.ProjectRoot: classified=%t public=%t", classified, public)
+	// Review finding: the saved Mission dialog hooks had no reviewed privacy marker.
+	for _, path := range []string{"Repository.ProjectRoot", "Mission.DialogHooks"} {
+		if public, classified := reviewed.TeamCreatePlan[path]; !classified || public {
+			t.Errorf("teamCreatePlan.%s: classified=%t public=%t", path, classified, public)
+		}
 	}
 	for path := range reviewed.TeamCreatePlan {
 		root, _, _ := strings.Cut(path, ".")
@@ -140,6 +143,10 @@ func assertTeamCreatePublicFaces(t *testing.T, plan teamCreatePlan, faces map[st
 	t.Helper()
 	if plan.SessionRoot == "" || plan.FleetPath == "" || plan.Repository.ProjectRoot == "" || len(plan.FleetData) == 0 {
 		t.Fatal("saved team plan lacks the planted private values")
+	}
+	// Review finding: an empty dialog_hooks field let the public face skip privacy review.
+	if len(plan.Mission.DialogHooks) == 0 {
+		t.Fatal("saved team plan lacks the real dialog hook notice")
 	}
 	privateValues := map[string]string{
 		"session root":             plan.SessionRoot,

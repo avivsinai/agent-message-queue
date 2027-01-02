@@ -22,12 +22,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
-type doctorCheck struct {
-	Name    string `json:"name"`
-	Status  string `json:"status"` // ok, warn, error
-	Message string `json:"message,omitempty"`
-}
-
 type doctorResult struct {
 	Checks               []doctorCheck               `json:"checks"`
 	Mailboxes            []fsq.MailboxInspection     `json:"mailboxes,omitempty"`

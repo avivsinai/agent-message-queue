@@ -416,7 +416,8 @@ func checkCodexDialogHook() (doctorCheck, bool) {
 	}
 	entries, err := readCodexHookEntries(path)
 	if err != nil {
-		check.Message = fmt.Sprintf("read %s: %v", path, err)
+		check.Message = err.Error()
+		check.dialogHookReadErr = dialogHookErrorCause(err)
 		return check, true
 	}
 	remedy := "remedy: amq wake install-dialog-hook --harness codex"
@@ -429,9 +430,11 @@ func checkCodexDialogHook() (doctorCheck, bool) {
 	switch {
 	case len(missing) == len(codexDialogHookEvents):
 		check.Message = "not installed: a wake doorbell can answer a Codex approval prompt; " + remedy
+		check.dialogHookNeedsInstall = true
 		return check, true
 	case len(missing) > 0:
 		check.Message = fmt.Sprintf("partly installed, missing %s; %s", strings.Join(missing, ", "), remedy)
+		check.dialogHookNeedsInstall = true
 		return check, true
 	}
 	var untrusted []string
@@ -441,11 +444,13 @@ func checkCodexDialogHook() (doctorCheck, bool) {
 			match := codexDialogHookBinRe.FindStringSubmatch(entry.Command)
 			if match == nil {
 				check.Message = fmt.Sprintf("stale form on %s; %s", event, remedy)
+				check.dialogHookNeedsInstall = true
 				return check, true
 			}
 			bin := strings.ReplaceAll(match[1], `'\''`, `'`)
 			if _, err := os.Stat(bin); err != nil {
 				check.Message = fmt.Sprintf("the hook runs a missing amq binary %s; %s", bin, remedy)
+				check.dialogHookNeedsInstall = true
 				return check, true
 			}
 			want := codexDialogHooks(bin, store)
@@ -453,6 +458,7 @@ func checkCodexDialogHook() (doctorCheck, bool) {
 			// An async open would let the prompt show before the marker.
 			if entry.Command != current.Command || entry.Matcher != current.Matcher || entry.Timeout != current.Timeout || entry.Async {
 				check.Message = fmt.Sprintf("stale form on %s (command, matcher, timeout or async); %s", event, remedy)
+				check.dialogHookNeedsInstall = true
 				return check, true
 			}
 			state := config.Hooks.State[entry.key(path, event)]
@@ -499,23 +505,41 @@ func readCodexHookEntries(path string) (map[string][]codexHookEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	var file struct {
-		Hooks map[string][]struct {
-			Matcher *string `json:"matcher"`
-			Hooks   []struct {
-				Command           string  `json:"command"`
-				Timeout           *int    `json:"timeout"`
-				Async             bool    `json:"async"`
-				StatusMessage     *string `json:"statusMessage"`
-				AdditionalContext *int    `json:"additionalContextLimit"`
-			} `json:"hooks"`
+	type hookGroup struct {
+		Matcher *string `json:"matcher"`
+		Hooks   []struct {
+			Command           string  `json:"command"`
+			Timeout           *int    `json:"timeout"`
+			Async             bool    `json:"async"`
+			StatusMessage     *string `json:"statusMessage"`
+			AdditionalContext *int    `json:"additionalContextLimit"`
 		} `json:"hooks"`
 	}
-	if err := json.Unmarshal(raw, &file); err != nil {
-		return nil, err
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &typeErr) {
+			return nil, fmt.Errorf("settings %s: %w", path, errors.New("settings has the wrong type"))
+		}
+		return nil, fmt.Errorf("settings %s: %w", path, err)
 	}
+	var rawEvents map[string]json.RawMessage
+	if rawHooks, ok := top["hooks"]; ok && string(rawHooks) != "null" {
+		if err := json.Unmarshal(rawHooks, &rawEvents); err != nil {
+			return nil, fmt.Errorf("settings %s: %w", path, errors.New("hooks is not an object"))
+		}
+	}
+	events := make([]string, 0, len(rawEvents))
+	for event := range rawEvents {
+		events = append(events, event)
+	}
+	slices.Sort(events)
 	out := map[string][]codexHookEntry{}
-	for event, groups := range file.Hooks {
+	for _, event := range events {
+		var groups []hookGroup
+		if err := json.Unmarshal(rawEvents[event], &groups); err != nil {
+			return nil, fmt.Errorf("settings %s: %w", path, fmt.Errorf("hooks.%s has the wrong type", event))
+		}
 		for g, group := range groups {
 			for h, hook := range group.Hooks {
 				if !strings.HasPrefix(hook.Command, wakeDialogHookMarker) {

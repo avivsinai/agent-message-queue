@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
@@ -182,6 +183,8 @@ func (q AnswerRequest) BoardApproval() (passkey.BoardSignoff, bool) {
 	return *q.boardApproval, true
 }
 
+type dialogHookNotice = dialogguard.HookNotice
+
 // AnswerResult is an action's answer to the page and its saved result in an
 // owner-action record. Assignee, Tracker and BusClosed are read only:
 // released boards wrote them into work dispatch records, which the strict
@@ -206,6 +209,7 @@ type AnswerResult struct {
 	BusClosed            bool               `json:"bus_closed,omitempty"`
 	OK                   bool               `json:"ok,omitempty"`
 	Choices              []TeamCreateChoice `json:"choices,omitempty"`
+	DialogHooks          []dialogHookNotice `json:"dialog_hooks,omitempty"`
 	Payload              json.RawMessage    `json:"payload,omitempty"`
 	LogStep              string             `json:"-"`
 	LogCause             string             `json:"-"`

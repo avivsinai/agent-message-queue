@@ -34,6 +34,9 @@
     "startup_hold"
   ],
   "paths": {
+    "AnswerResult.DialogHooks[0].Harness": true,
+    "AnswerResult.DialogHooks[0].Settings": true,
+    "AnswerResult.DialogHooks[0].Message": true,
     "InboxTriage.Label": true,
     "InboxTriage.LookFor": true,
     "InboxTriage.URL": true,
@@ -1435,6 +1438,7 @@
     "Choices": false,
     "Decisions": false,
     "Mission": false,
+    "Mission.DialogHooks": false,
     "ReplacesTeam": false,
     "RepositoryID": false,
     "TrustToken": false,

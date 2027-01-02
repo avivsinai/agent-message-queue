@@ -255,7 +255,7 @@ func CheckClaudeAt(path string, version ClaudeVersion, known bool) Check {
 	for _, event := range ClaudeEvents {
 		found, err := hookfile.MarkedHookCommandsAt(path, event, HookMarker)
 		if err != nil {
-			return Check{State: Unreadable, Message: fmt.Sprintf("read Claude settings: %v", err)}
+			return Check{State: Unreadable, Message: fmt.Sprintf("read Claude settings: %v", err), err: err}
 		}
 		if len(found) == 0 && supported[event] {
 			missing = append(missing, event)
@@ -271,7 +271,7 @@ func CheckClaudeAt(path string, version ClaudeVersion, known bool) Check {
 		return Check{State: Incomplete, Message: fmt.Sprintf("partly installed, missing %s; remedy: amq wake install-dialog-hook", strings.Join(missing, ", "))}
 	}
 	if disabled, err := claude.HooksDisabledAt(path); err != nil {
-		return Check{State: Unreadable, Message: fmt.Sprintf("read Claude settings: %v", err)}
+		return Check{State: Unreadable, Message: fmt.Sprintf("read Claude settings: %v", err), err: err}
 	} else if disabled {
 		return Check{State: Disabled, Message: "installed, but the user settings set disableAllHooks, so Claude Code does not run it and the wake rings a plain doorbell"}
 	}

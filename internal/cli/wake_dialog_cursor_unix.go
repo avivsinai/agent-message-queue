@@ -167,7 +167,8 @@ func checkCursorDialogHook() (doctorCheck, bool) {
 	for _, event := range cursorDialogHookEvents {
 		found, err := hookfile.MarkedCursorHookCommandsAt(path, event, wakeDialogHookMarker)
 		if err != nil {
-			check.Message = fmt.Sprintf("read %s: %v", path, err)
+			check.Message = err.Error()
+			check.dialogHookReadErr = dialogHookErrorCause(err)
 			return check, true
 		}
 		if len(found) == 0 {
@@ -180,27 +181,33 @@ func checkCursorDialogHook() (doctorCheck, bool) {
 	switch {
 	case len(commands) == 0:
 		check.Message = "not installed: a wake doorbell can answer a Cursor approval prompt; " + remedy
+		check.dialogHookNeedsInstall = true
 		return check, true
 	case len(missing) > 0:
 		check.Message = fmt.Sprintf("partly installed, missing %s; %s", strings.Join(missing, ", "), remedy)
+		check.dialogHookNeedsInstall = true
 		return check, true
 	}
 	if raw, err := os.ReadFile(path); err != nil {
-		check.Message = fmt.Sprintf("read %s: %v", path, err)
+		check.Message = err.Error()
+		check.dialogHookReadErr = dialogHookErrorCause(err)
 		return check, true
 	} else if err := hookfile.ValidateCursorHooks(raw); err != nil {
 		check.Message = fmt.Sprintf("Cursor ignores %s: %v; %s", path, err, remedy)
+		check.dialogHookNeedsInstall = true
 		return check, true
 	}
 	for _, hook := range commands {
 		match := cursorDialogHookBinRe.FindStringSubmatch(hook.command)
 		if match == nil {
 			check.Message = fmt.Sprintf("stale form on %s; %s", hook.event, remedy)
+			check.dialogHookNeedsInstall = true
 			return check, true
 		}
 		bin := strings.ReplaceAll(match[1], `'\''`, `'`)
 		if _, err := os.Stat(bin); err != nil {
 			check.Message = fmt.Sprintf("the hook runs a missing amq binary %s; %s", bin, remedy)
+			check.dialogHookNeedsInstall = true
 			return check, true
 		}
 		// An earlier Cursor startup-only close is a valid dialog hook,
@@ -210,6 +217,7 @@ func checkCursorDialogHook() (doctorCheck, bool) {
 		}
 		if hook.command != cursorDialogHookCommand(bin, cursorDialogHookVerb(hook.event)) {
 			check.Message = fmt.Sprintf("stale form on %s; %s", hook.event, remedy)
+			check.dialogHookNeedsInstall = true
 			return check, true
 		}
 	}
