@@ -1150,8 +1150,7 @@ func TestDoctorReportsGrokPrompts(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// Review finding: the shared clock made a fresh agy marker look
-			// future-dated after slow rows. Take each row's clock at execution.
+			// A shared clock made a fresh agy marker look future-dated after slow rows, so each row takes its clock when it runs.
 			at := time.Now().Add(tc.at.Sub(now))
 			switch tc.spoil {
 			case "mode 0000":
