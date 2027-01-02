@@ -73,7 +73,7 @@ func TestTeamRootsAddCreatesLegacyRoot(t *testing.T) {
 	if code != 0 || stderr != "" {
 		t.Fatalf("roots add exit=%d stderr=%q", code, stderr)
 	}
-	if !strings.Contains(stdout, "Lead model: claude-opus-5-5") {
+	if !strings.Contains(stdout, "Lead model: claude-sonnet-4-5") {
 		t.Fatalf("roots add output = %q", stdout)
 	}
 	path := filepath.Join(home, ".amq", board.ConfigFile)
