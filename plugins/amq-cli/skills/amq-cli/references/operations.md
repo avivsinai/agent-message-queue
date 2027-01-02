@@ -318,6 +318,32 @@ For an exited seat, `amq launch seat replace` starts a fresh conversation, and
 `amq launch seat remove` drops it after its handle leaves `.amq/launch.json`.
 See [Add one seat to a running launch](https://github.com/avivsinai/agent-message-queue/blob/main/docs/launch-api.md#add-one-seat-to-a-running-launch).
 
+### Open an on-demand seat
+
+`amq coop exec` in a new pane gives an agent a mailbox in your session without
+a declaration. AMQ does not manage this seat: it has no binding, and launch
+cannot resume or close it. Your terminal opens and closes the pane. For
+example, from a seat in a Rex pane, in the project directory:
+
+```bash
+rex split -b "$REX_BLOCK" --split=below --focus=false --keep-open --json -- \
+  amq coop exec --root "$AM_ROOT" --me helper --no-init --no-gitignore \
+  claude -- --model haiku 'You are an on-demand AMQ seat. Run amq drain --include-body. Do each task, answer it once with amq reply --id <message id> --kind status --labels done --notify wake --body "<result>", then end your turn.'
+amq send --to helper --kind todo --body @task.md
+```
+
+- Open it only within what the owner agreed to, in a pane the owner can see.
+  The owner answers its trust and permission prompts. Never pass a
+  permission-bypass flag. Use the harness's sandbox where it has one; it must
+  let the seat write its mailbox, the inboxes it replies to, and the queue's
+  `meta/zap-register.lock`. Without that lock, drain and reply fail with
+  `ZAP_UNADMITTED`, which prints its path.
+- Use one handle for each kind of helper. Opening it again reuses the mailbox;
+  a handle with a live wake is refused.
+- Wait for its `done` reply, then close the pane by the block ID that
+  `rex split` printed. `amq send` still accepts mail for a closed seat, and
+  that mail waits until the seat opens again.
+
 ### Standalone wake interrupt safety
 
 Standalone wake keeps urgent interrupt notices and the bell without injecting
