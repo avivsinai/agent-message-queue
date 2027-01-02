@@ -20,7 +20,7 @@ func TestModelTaskJSONPreservesUnknownEvidence(t *testing.T) {
 	fields := []string{
 		"task", "model", "model_status", "model_reason", "team", "seat", "lead", "repo_label", "size", "repo", "sha",
 		"delivered_at", "first_verdict", "rounds", "final_verdict", "settled_at",
-		"escaped", "false_done", "cost", "audited",
+		"escaped", "false_done", "cost", "audited", "brief_changed_rounds",
 	}
 	if len(got) != len(fields) {
 		t.Fatalf("task fields = %d, want %d", len(got), len(fields))
@@ -40,6 +40,9 @@ func TestModelTaskJSONPreservesUnknownEvidence(t *testing.T) {
 	}
 	if string(got["rounds"]) != "0" {
 		t.Errorf("zero-value rounds = %s, want 0", got["rounds"])
+	}
+	if string(got["brief_changed_rounds"]) != "0" {
+		t.Errorf("zero-value brief-change rounds = %s, want 0", got["brief_changed_rounds"])
 	}
 	for _, field := range []string{"false_done", "audited"} {
 		if string(got[field]) != "false" {

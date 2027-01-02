@@ -77,6 +77,8 @@ func runLaunchEngine(args []string) error {
 		"Reconcile one existing AMQ session from the committed launch declaration.",
 		"Guide: docs/launch-api.md. Recovery: docs/launch-recovery.md.",
 		"Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.",
+		"Direct launch reconciliation, including --dry-run and --resume-only, reports missing dialog hooks for declared Claude, Codex, or Cursor seats in dialog_hooks. Launch never installs them.",
+		"Public API modes (--plan, --prepare, --apply, --request), launch resume, launch seat, reconciliation errors, and owner-error returns do not report dialog hooks.",
 		"An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how the owner confirms an untrusted launch plan from a terminal outside an agent session or authorizes it explicitly with `trust_exact_subject` from that terminal.",
 		"With an enrolled AMQ Remote machine-agent credential, each live seat gets its owner mailbox binding and an optional phone_link result (linked, off, or unavailable). Without it, phone files and output stay unchanged. Link failures do not change launch success. Explicit /amq-remote off wins.")
 	usage := func() {
@@ -336,7 +338,8 @@ func runLaunchEngine(args []string) error {
 			return err
 		}
 	}
-	if err := outputLaunchResult(common.JSON, result, phoneLinks); err != nil {
+	dialogHooks := dialogHookNotices(cfg.Agents)
+	if err := outputLaunchResult(common.JSON, result, phoneLinks, dialogHooks); err != nil {
 		return err
 	}
 	if result.AggregateCode == ExitSuccess {
@@ -529,17 +532,18 @@ type launchAgentOutput struct {
 
 type launchResultOutput struct {
 	launch.ReconcileResult
-	Agents []launchAgentOutput `json:"agents"`
+	Agents      []launchAgentOutput `json:"agents"`
+	DialogHooks []dialogHookNotice  `json:"dialog_hooks,omitempty"`
 }
 
-func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult, phoneLinks map[string]*phoneLinkResult) error {
+func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult, phoneLinks map[string]*phoneLinkResult, dialogHooks []dialogHookNotice) error {
 	for i := range result.Agents {
 		if result.Agents[i].PiBridgeNotice != "" {
 			result.Agents[i].PiBridgeNotice += launch.PiBridgeRemedy(cliVersion)
 		}
 	}
 	if jsonOutput {
-		out := launchResultOutput{ReconcileResult: result}
+		out := launchResultOutput{ReconcileResult: result, DialogHooks: dialogHooks}
 		if result.Agents != nil {
 			out.Agents = make([]launchAgentOutput, len(result.Agents))
 			for i, agent := range result.Agents {
@@ -634,7 +638,7 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult, phoneLin
 			return err
 		}
 	}
-	return nil
+	return printDialogHookNotices(dialogHooks)
 }
 
 // launchCLIError keeps uncertain native acquisition actionable at every

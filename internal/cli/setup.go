@@ -65,9 +65,10 @@ type setupPreview struct {
 }
 
 type setupResult struct {
-	Status  string       `json:"status"`
-	Preview setupPreview `json:"preview"`
-	Written []string     `json:"written"`
+	Status      string             `json:"status"`
+	Preview     setupPreview       `json:"preview"`
+	Written     []string           `json:"written"`
+	DialogHooks []dialogHookNotice `json:"dialog_hooks,omitempty"`
 	// Board says whether a coordinator setup made the board, and the next step.
 	Board string `json:"board,omitempty"`
 }
@@ -182,6 +183,7 @@ func runSetup(args []string) (returnErr error) {
 		"Configure this project after previewing every change.",
 		"Detects Claude, Codex, Cursor, Grok, agy, pi, and OpenCode through their adapter capability probes.",
 		"Launcher detection is probe-only; setup never calls a launcher backend.",
+		"Setup reports missing dialog hooks for declared Claude, Codex, or Cursor seats in dialog_hooks. Setup never installs them.",
 		"With --coordinator, an owner terminal also makes the board of a new queue; an agent session gets the command for the owner.",
 		"When --root names a session root whose parent is .agent-mail or is named by an .amqrc ancestor, setup provisions it without appending the default session again.")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
@@ -322,6 +324,7 @@ func runSetup(args []string) (returnErr error) {
 	if err != nil {
 		return err
 	}
+	dialogHooks := dialogHookNotices(preview.Agents)
 	if !*jsonFlag {
 		if err := printSetupPreview(preview); err != nil {
 			return err
@@ -329,9 +332,9 @@ func runSetup(args []string) (returnErr error) {
 	}
 	if *previewFlag {
 		if *jsonFlag {
-			return writeJSON(os.Stdout, setupResult{Status: "preview", Preview: preview, Written: []string{}})
+			return writeJSON(os.Stdout, setupResult{Status: "preview", Preview: preview, Written: []string{}, DialogHooks: dialogHooks})
 		}
-		return nil
+		return printDialogHookNotices(dialogHooks)
 	}
 	if applyExplicit && *applyFlag != preview.Digest {
 		return ActionRequiredError("setup approval digest mismatch: approved %s, recomputed %s", *applyFlag, preview.Digest)
@@ -362,7 +365,7 @@ func runSetup(args []string) (returnErr error) {
 	if len(written) == 0 {
 		status = "unchanged"
 	}
-	result := setupResult{Status: status, Preview: preview, Written: written, Board: boardNote}
+	result := setupResult{Status: status, Preview: preview, Written: written, DialogHooks: dialogHooks, Board: boardNote}
 	if *jsonFlag {
 		return writeJSON(os.Stdout, result)
 	}
@@ -370,13 +373,21 @@ func runSetup(args []string) (returnErr error) {
 	if status == "unchanged" {
 		line = "Setup already matches; no writes performed."
 	}
+	if err := writeStdoutLine(line); err != nil {
+		return err
+	}
+	if err := printDialogHookNotices(dialogHooks); err != nil {
+		return err
+	}
 	if boardNote != "" {
-		line += "\n" + boardNote
+		if err := writeStdoutLine(boardNote); err != nil {
+			return err
+		}
 	}
 	if coordinatorExplicit {
-		line += "\nStart the coordinator in an owner terminal:\n  amq launch --session " + preview.DefaultSession
+		return writeStdout("Start the coordinator in an owner terminal:\n  amq launch --session %s\n", preview.DefaultSession)
 	}
-	return writeStdoutLine(line)
+	return nil
 }
 
 // setupCoordinatorInput is the first input of a new coordinator and of each

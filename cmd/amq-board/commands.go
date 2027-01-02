@@ -35,6 +35,7 @@ var boardCommands = []boardCommand{
 	{name: "sync", run: runSync},
 	{name: transcriptCommand, runIO: runTranscriptChild},
 	{name: "serve", run: runServe},
+	{name: "open", run: runOpen},
 	{name: "service", run: service},
 	{name: "cancel", run: ownerCommand("cancel")},
 	{name: "reopen", run: ownerCommand("reopen")},

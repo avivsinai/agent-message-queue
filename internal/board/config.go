@@ -1,6 +1,7 @@
 package board
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -89,6 +90,8 @@ type rawConfig struct {
 	// Suggestions is retired: only key presence is observed, never the
 	// value shape, so an unparseable retired section cannot refuse the rest.
 	HasSuggestions bool
+	HasOpen        bool
+	OpenProblem    string
 	Humans         *struct {
 		BeadsAssignees []string `json:"beads_assignees"`
 		GitHubLogins   []string `json:"github_logins"`
@@ -109,6 +112,7 @@ type rawConfig struct {
 	DecidedWindow         *string           `json:"decided_window"`
 	OwnerAudit            *rawOwnerAudit    `json:"owner_audit"`
 	Notifications         *rawNotifications `json:"notifications"`
+	Open                  *rawOpen          `json:"open"`
 	Sources               *struct {
 		Beads  *bool `json:"beads"`
 		GitHub *bool `json:"github"`
@@ -121,6 +125,7 @@ type rawConfig struct {
 
 	RejectedKeys []string
 	ReadFailed   bool
+	ReadError    error
 }
 
 type rawOwnerAudit struct {
@@ -130,6 +135,84 @@ type rawOwnerAudit struct {
 
 type rawNotifications struct {
 	Popup *string `json:"popup"`
+}
+
+type rawOpen struct {
+	Enabled *bool `json:"enabled"`
+}
+
+func (o *rawOpen) UnmarshalJSON(data []byte) error {
+	type value rawOpen
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode((*value)(o))
+}
+
+// openJSONProblem finds duplicate and case-variant keys that encoding/json
+// would otherwise accept or overwrite. Scope 0 is the file, scope 1 is open.
+func openJSONProblem(data []byte) string {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	problem := ""
+	set := func(text string) {
+		if problem == "" {
+			problem = text
+		}
+	}
+	var walk func(int)
+	walk = func(scope int) {
+		token, err := decoder.Token()
+		if err != nil {
+			return
+		}
+		delimiter, ok := token.(json.Delim)
+		if !ok {
+			return
+		}
+		switch delimiter {
+		case '{':
+			seen := map[string]bool{}
+			for decoder.More() {
+				token, err = decoder.Token()
+				if err != nil {
+					return
+				}
+				key, ok := token.(string)
+				if !ok {
+					return
+				}
+				if scope == 0 {
+					if key == "open" && seen[key] {
+						set("duplicate \"open\" key")
+					}
+					if key != "open" && strings.EqualFold(key, "open") {
+						set(fmt.Sprintf("key %q must be \"open\"", key))
+					}
+				}
+				if scope == 1 {
+					if key == "enabled" && seen[key] {
+						set("duplicate \"enabled\" key in \"open\"")
+					}
+					if key != "enabled" && strings.EqualFold(key, "enabled") {
+						set(fmt.Sprintf("key %q in \"open\" must be \"enabled\"", key))
+					}
+				}
+				seen[key] = true
+				next := -1
+				if scope == 0 && key == "open" {
+					next = 1
+				}
+				walk(next)
+			}
+			_, _ = decoder.Token()
+		case '[':
+			for decoder.More() {
+				walk(-1)
+			}
+			_, _ = decoder.Token()
+		}
+	}
+	walk(0)
+	return problem
 }
 
 type rawGitHub struct {
@@ -160,7 +243,8 @@ var providerNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 // is not an error. The project file may set only display and scope keys and
 // enable or disable providers the user file registers; anything else in it
 // is refused with one warning line and dropped. An unreadable or invalid
-// file is reported as a warning and leaves the defaults in place.
+// file is reported as a warning and leaves other defaults in place. A refused
+// user file also switches board auto-start off.
 func LoadConfig(userPath, projectPath string) (FileConfig, []string) {
 	cfg := DefaultFileConfig()
 	var warnings []string
@@ -171,6 +255,10 @@ func LoadConfig(userPath, projectPath string) (FileConfig, []string) {
 		cfg.RejectedKeys = append(cfg.RejectedKeys, raw.RejectedKeys...)
 	} else {
 		cfg.ReadFailed = raw.ReadFailed
+		if raw.ReadFailed {
+			cfg.Board.Open.Enabled = false
+			warn("%s: %v; board auto-start is off; fix the user file", userPath, raw.ReadError)
+		}
 	}
 	userInfo, userStatErr := os.Stat(userPath)
 	projectInfo, projectStatErr := os.Stat(projectPath)
@@ -182,6 +270,9 @@ func LoadConfig(userPath, projectPath string) (FileConfig, []string) {
 		cfg.RejectedKeys = append(cfg.RejectedKeys, raw.RejectedKeys...)
 	} else {
 		cfg.ReadFailed = cfg.ReadFailed || raw.ReadFailed
+		if raw.ReadFailed {
+			warn("%s: %v; using defaults", projectPath, raw.ReadError)
+		}
 	}
 	return cfg, warnings
 }
@@ -196,8 +287,8 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 		return raw, false
 	}
 	if err != nil {
-		warn("%s: %v; using defaults", path, err)
 		raw.ReadFailed = true
+		raw.ReadError = err
 		return raw, false
 	}
 	return decodeRawConfig(path, data, warn)
@@ -211,6 +302,8 @@ func ConfigWarnings(path string, data []byte) []string {
 	if raw, ok := decodeRawConfig(path, data, warn); ok {
 		cfg := DefaultFileConfig()
 		applyUser(&cfg, raw, path, warn)
+	} else if raw.ReadFailed {
+		warn("%s: %v; board auto-start is off; fix the user file", path, raw.ReadError)
 	}
 	return warnings
 }
@@ -224,10 +317,11 @@ func decodeRawConfig(path string, data []byte, warn func(string, ...any)) (rawCo
 	// back to defaults.
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
-		warn("%s: %v; using defaults", path, err)
 		raw.ReadFailed = true
+		raw.ReadError = err
 		return raw, false
 	}
+	raw.OpenProblem = openJSONProblem(data)
 	// The pages list stays as written: applyShared maps it, so a warning or
 	// an error names the user's own entries.
 	migrateRetiredLandingField(fields)
@@ -240,7 +334,9 @@ func decodeRawConfig(path string, data []byte, warn func(string, ...any)) (rawCo
 		// after the entire value, including nested members, has parsed.
 		candidate := reflect.New(reflect.TypeOf(dst).Elem())
 		if err := json.Unmarshal(rawValue, candidate.Interface()); err != nil {
-			warn("%s: key %q: %v; this key ignored, the rest apply", path, key, err)
+			if key != "open" {
+				warn("%s: key %q: %v; this key ignored, the rest apply", path, key, err)
+			}
 			raw.RejectedKeys = append(raw.RejectedKeys, key)
 			return
 		}
@@ -248,6 +344,9 @@ func decodeRawConfig(path string, data []byte, warn func(string, ...any)) (rawCo
 	}
 	if _, present := fields["suggestions"]; present {
 		raw.HasSuggestions = true
+	}
+	if _, present := fields["open"]; present {
+		raw.HasOpen = true
 	}
 	// The struct tags are the only list of file keys. A newly tagged field
 	// cannot silently fall out of this decoder list.
@@ -294,6 +393,17 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 			cfg.Board.Notifications.Popup = *raw.Notifications.Popup
 		default:
 			warn("%s: notifications.popup %q is not \"off\" or \"blocking\"; ignored", path, *raw.Notifications.Popup)
+		}
+	}
+	if raw.OpenProblem != "" {
+		cfg.Board.Open.Enabled = false
+		warn("%s: %s; board auto-start is off; fix the user file", path, raw.OpenProblem)
+	} else if raw.HasOpen {
+		if raw.Open == nil || raw.Open.Enabled == nil {
+			cfg.Board.Open.Enabled = false
+			warn("%s: open must be an object with only a boolean \"enabled\" key; board auto-start is off; fix the user file", path)
+		} else {
+			cfg.Board.Open.Enabled = *raw.Open.Enabled
 		}
 	}
 	if audit := raw.OwnerAudit; audit != nil {
@@ -406,6 +516,9 @@ func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string,
 	}
 	if raw.Notifications != nil {
 		warn("%s: notifications may be set only in the user file; ignored", path)
+	}
+	if raw.HasOpen {
+		warn("%s: open may be set only in the user file; ignored", path)
 	}
 	if raw.HasSuggestions {
 		cfg.Deprecations = append(cfg.Deprecations, path+": suggestions were removed in this release; the section is ignored")

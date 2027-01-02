@@ -913,6 +913,8 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 		common.exit, common.expected, common.json, common.jsonOutput, common.allowEmpty = []int{1}, "not_interrupted", true, "not_interrupted", false
 	case "serve":
 		common.args, common.expected, common.allowEmpty = []string{"--help"}, "Serve", false
+	case "open":
+		common.args, common.expected, common.allowEmpty = []string{"--help"}, "after the coordinator ends", false
 	case "service":
 		common.exit, common.expected, common.allowEmpty = []int{exitUsage}, "usage", false
 	case "cancel", "reopen":

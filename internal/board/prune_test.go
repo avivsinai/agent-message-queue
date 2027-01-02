@@ -111,6 +111,51 @@ func TestPruneKeepsUnansweredRequests(t *testing.T) {
 	}
 }
 
+// Review finding: watch pruning must not read review evidence for brief-change holds.
+func TestPruneWatchReadsNoReviewEvidence(t *testing.T) {
+	now := time.Now().UTC()
+	message := func(name string, ago time.Duration) Message {
+		at := now.Add(-ago)
+		id := at.Format("2006-01-02T15-04-05.000Z") + "_pid1_" + name
+		return Message{Namespace: "ns", Key: "ns#" + id, Root: "ns", ID: id, Thread: "work", From: "lead", Kind: "status",
+			Created: at.Format(time.RFC3339Nano), EvidenceHash: name}
+	}
+	change := message("change", 3*time.Hour)
+	marked := message("marked", 2*time.Hour)
+	marked.Kind = "review_response"
+	marked.Context = map[string]any{"event": "reviewed", "brief_changed": change.ID}
+	unmarked := message("unmarked", time.Hour)
+	unmarked.Kind = "review_response"
+	messages := map[string]Message{change.Key: change, marked.Key: marked, unmarked.Key: unmarked}
+	history := &reviewEvidenceHistory{Snapshot: Snapshot{Messages: messages}}
+	state := Snapshot{Generation: 1, PublishedAt: now}
+	changed, err := state.pruneWithHistory(t.Context(), history, 1, func(Message) int { return 1 })
+	if err != nil || !changed {
+		t.Fatalf("watch prune with unreadable review evidence = %v, %v", changed, err)
+	}
+	if history.loads != 0 {
+		t.Fatalf("watch prune read review evidence %d times", history.loads)
+	}
+}
+
+type reviewEvidenceHistory struct {
+	Snapshot
+	loads int
+}
+
+// HistoryThreads isolates the brief-change hold from the cold obligation loader.
+func (h *reviewEvidenceHistory) HistoryThreads(func(string) bool) {}
+
+func (h *reviewEvidenceHistory) HistoryLoad(context.Context, string) (Message, error) {
+	h.loads++
+	return Message{}, context.Canceled
+}
+
+func (h *reviewEvidenceHistory) HistoryEnvelope(context.Context, string) (Message, error) {
+	h.loads++
+	return Message{}, context.Canceled
+}
+
 // Review of the disk bounds: the evidence of a message skipped as pruned was
 // never retired.
 func TestSkippedEvidenceIsRetired(t *testing.T) {

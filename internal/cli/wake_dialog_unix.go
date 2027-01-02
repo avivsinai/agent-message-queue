@@ -1025,7 +1025,7 @@ func describeMissingDir(path string) string {
 	case os.IsNotExist(err):
 		return "absent"
 	case err != nil:
-		return "stat: " + err.Error()
+		return err.Error()
 	default:
 		return "not a directory"
 	}
@@ -1168,7 +1168,15 @@ func claudeDialogHookCheck(version dialogguard.ClaudeVersion, known bool) (docto
 	if check.State == dialogguard.OK {
 		status = "ok"
 	}
-	return doctorCheck{Name: "Claude dialog hook", Status: status, Message: check.Message}, true
+	needsInstall := check.State == dialogguard.Missing || check.State == dialogguard.Incomplete || check.State == dialogguard.Stale
+	result := doctorCheck{Name: "Claude dialog hook", Status: status, Message: check.Message, dialogHookNeedsInstall: needsInstall}
+	if check.State == dialogguard.Unreadable {
+		result.dialogHookReadErr = errors.New(check.Message)
+		if check.ReadError() != nil {
+			result.dialogHookReadErr = dialogHookErrorCause(check.ReadError())
+		}
+	}
+	return result, true
 }
 
 // dialogGuardEnabled reports whether the AMQ dialog hook of the harness

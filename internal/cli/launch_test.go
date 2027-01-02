@@ -226,7 +226,7 @@ func TestOutputLaunchResult(t *testing.T) {
 			cliVersion = tt.version
 			defer func() { cliVersion = previousVersion }()
 			// agent-message-queue-y8bh: the renderer exposed this inspection only through JSON.
-			stdout, _, err := captureEnvOutput(t, func() error { return outputLaunchResult(false, tt.result, tt.phoneLinks) })
+			stdout, _, err := captureEnvOutput(t, func() error { return outputLaunchResult(false, tt.result, tt.phoneLinks, nil) })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -235,7 +235,7 @@ func TestOutputLaunchResult(t *testing.T) {
 			}
 			if tt.checkJSON {
 				tt.result.Agents[0].PiBridgeNotice = launch.PiBridgeNotice("/missing", "pi")
-				stdout, _, err = captureEnvOutput(t, func() error { return outputLaunchResult(true, tt.result, tt.phoneLinks) })
+				stdout, _, err = captureEnvOutput(t, func() error { return outputLaunchResult(true, tt.result, tt.phoneLinks, nil) })
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -326,7 +326,7 @@ func TestOutputLaunchResultSaysWhereANewLayoutOpens(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			result := launch.ReconcileResult{Session: "office", Backend: tt.backend, Outcome: tt.outcome, Placement: tt.placement, Joined: tt.joined, NewWindow: tt.name == "ghostty window"}
-			stdout, _, err := captureEnvOutput(t, func() error { return outputLaunchResult(false, result, nil) })
+			stdout, _, err := captureEnvOutput(t, func() error { return outputLaunchResult(false, result, nil, nil) })
 			if err != nil {
 				t.Fatal(err)
 			}

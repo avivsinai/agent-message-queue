@@ -64,7 +64,7 @@ include `sources`, `humans`, `forges`, `providers`, `liveness_window`,
 `stale_after`, `ready_grace` (default `15m`), `dialog_wait` (default
 `3m`), `shipped_window` (default `7d`), `retro_mail` (default `false`),
 `owner_question_reminder` (default
-unset), `answer_hold` (default `15s`,
+unset), user-only `open.enabled` (default `true`), `answer_hold` (default `15s`,
 `0s` sends at once), `obligation_max_age` (default 14 d),
 `decided_window` (default 24 h), and user-only
 `usage`. Sync and serve reload configuration; a refused edit keeps

@@ -34,6 +34,7 @@ type modelEvent struct {
 	scopes         []modelEventScope
 	thread         string
 	at             time.Time
+	recordedAt     time.Time
 	seat           usage.RosterKey
 	seatExplicit   bool
 	selfAddressed  bool
@@ -50,6 +51,8 @@ type modelEvent struct {
 	round          int
 	findings       []modelEventFinding
 	falseDone      bool
+	briefChanged   string
+	briefOK        bool
 }
 
 type modelEventFinding struct {
@@ -74,6 +77,8 @@ type modelEventContext struct {
 	Round      *int                     `json:"round"`
 	FalseDone  *bool                    `json:"false_done"`
 	Findings   *[]modelEventFindingJSON `json:"findings"`
+
+	BriefChanged any `json:"brief_changed"`
 }
 
 type modelEventFindingJSON struct {
@@ -109,6 +114,10 @@ func knownModelEvent(event string) bool {
 
 func legacyModelEventKind(kind string) bool {
 	return kind == "handoff" || kind == "review_request" || kind == "review_response"
+}
+
+func legacyModelDelivery(m Message) bool {
+	return m.Context["event"] == nil && (m.Kind == "handoff" || m.Kind == "review_request")
 }
 
 type deliveryAssignmentKey struct {
@@ -259,10 +268,10 @@ func decodeModelEvent(m Message) (modelEvent, error) {
 	}
 	legacy := false
 	if event == "" {
-		switch m.Kind {
-		case "handoff", "review_request":
+		switch {
+		case legacyModelDelivery(m):
 			event, legacy = "delivered", true
-		case "review_response":
+		case m.Kind == "review_response":
 			event, legacy = "reviewed", true
 		default:
 			if firstFixOfLabel(m.Labels) == "" {
@@ -279,7 +288,7 @@ func decodeModelEvent(m Message) (modelEvent, error) {
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return modelEvent{}, fmt.Errorf("model event context: %w", err)
 	}
-	result := modelEvent{messageID: m.ID, at: at.UTC(), seat: usage.RosterKey{Session: m.Session, Handle: m.From},
+	result := modelEvent{messageID: m.ID, at: at.UTC(), recordedAt: at.UTC(), seat: usage.RosterKey{Session: m.Session, Handle: m.From},
 		selfAddressed: len(m.To) == 1 && m.To[0] == m.From}
 	result.task, err = modelEventTaskID(wire.Task, m.Labels)
 	if err != nil {
@@ -357,6 +366,12 @@ func decodeModelEvent(m Message) (modelEvent, error) {
 				result.sha = wire.SHA
 			}
 			result.findings, err = parseModelEventFindings(wire.Findings)
+		}
+	}
+	if err == nil && result.kind == modelEventReviewed {
+		briefChanged, ok := wire.BriefChanged.(string)
+		if ok && strings.TrimSpace(briefChanged) != "" && result.verdict == "fix" && !result.falseDone && len(result.findings) == 0 {
+			result.briefChanged = briefChanged
 		}
 	}
 	if err != nil {

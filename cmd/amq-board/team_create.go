@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
@@ -1019,9 +1020,10 @@ type teamSetupPreviewResult struct {
 }
 
 type teamSetupResult struct {
-	Status  string
-	Preview teamSetupPreviewResult
-	Written []string
+	Status      string
+	Preview     teamSetupPreviewResult
+	Written     []string
+	DialogHooks []dialogguard.HookNotice `json:"dialog_hooks,omitempty"`
 }
 
 func teamSetupArgs(plan teamCreatePlan) []string {
@@ -1222,6 +1224,7 @@ func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record 
 	if err := decodeTeamCommand(raw, runErr, &applied); err != nil || applied.Status != "configured" && applied.Status != "unchanged" || applied.Preview.Digest != plan.SetupDigest {
 		return teamIndeterminate(result, store, plan.Request, teamSetupApplying, "setup apply did not confirm its result; inspect the declaration before retrying", err)
 	}
+	plan.Mission.DialogHooks = applied.DialogHooks
 	// A folder that took the repository path while setup ran may hold the
 	// setup files now; a person decides which folder to keep.
 	if plan.repositoryFolderChanged() {
@@ -1661,6 +1664,7 @@ const teamLeadTagRule = "Task tags are model-quality metadata on messages that a
 	"- `verdict`: `pass` means accepted as delivered, `fix` means sent back, and `takeover` means the lead finished it.\n" +
 	"- `round`: 1 for the first review of the task, plus 1 for each later review.\n" +
 	"- `in_brief`: true when the brief asked for the thing that was missed.\n" +
+	"- `brief_changed` is optional. Set it to the id of the AMQ message that changed the brief only for a `fix` round caused solely by that change, with no findings and `false_done` false. The referenced message must exist in the board's retained history, carry the same task tag in the same message scope, and be sent after the later of the delivery message's send time and the time of the previous review of a different round, and before the current review. A delivery message, whether typed or a legacy `handoff` or `review_request`, is never a valid reference. Every ordinary `task:` label on the reference must name the same task. A message outside retained history, a message sent by any seat with a delivery processed before the review, or any other failed check makes the round ordinary rework. For a verified reference, the board does not add a coder rework round, counts the mark in `brief_changed_rounds` on settled tasks, and keeps the task awaiting review until a later pass.\n" +
 	"- `false_done`: true when the worker said done but the commit is missing, CI is red, or the work does not run.\n" +
 	"- `summary` is optional plain-language evidence for the owner: one trimmed,\n" +
 	"  non-blank line, at most 120 Unicode code points. Say what the finding\n" +
@@ -1879,7 +1883,7 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 			}
 			return teamIndeterminate(result, store, plan.Request, teamMissionSending, "Mission delivery result is unknown; inspect the thread and board log before retrying", errors.New(reason))
 		}
-		plan.Mission = board.AnswerResult{ActionID: q.ActionID, Session: plan.Request.Name, ID: sent.ID, Thread: sent.Thread, Recipient: lead}
+		plan.Mission = board.AnswerResult{ActionID: q.ActionID, Session: plan.Request.Name, ID: sent.ID, Thread: sent.Thread, Recipient: lead, DialogHooks: plan.Mission.DialogHooks}
 		if err := teamSaveProgress(store, q, teamMissionSending, teamMissionSent, result, plan); err != nil {
 			return teamIndeterminate(result, store, plan.Request, teamMissionSending, "Mission committed but its result could not be saved; inspect the exact outbox before completion", err)
 		}

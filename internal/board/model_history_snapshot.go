@@ -258,6 +258,7 @@ type modelTaskProjection struct {
 	firstModels         []string // of each seat with a delivery at the first delivery time
 	fixOf               modelTaskKey
 	claimKeys           map[string]bool
+	deliverySeats       map[string]bool
 	reviews             []modelReview
 	cycles              map[modelReviewCycle]string
 	escaped             bool
@@ -266,13 +267,60 @@ type modelTaskProjection struct {
 	sizeConflict        bool
 	verdictConflict     bool
 	hadFix, hadTakeover bool
+
+	// Unmarked reviews remove a cycle from this map.
+	briefChangedCycles map[modelReviewCycle]bool
+	briefRejected      int
+}
+
+// SHORTCUT: direct lookup keeps this path small; restore an ID index if marked reviews become common.
+func briefChangeMatches(messages map[string]Message, event modelEvent, deliverySeats map[string]bool, after time.Time) bool {
+	for _, message := range messages {
+		if message.ID != event.briefChanged || message.Namespace != event.namespace || message.ContextError != "" ||
+			deliverySeats[message.From] || message.Context["event"] == "delivered" || legacyModelDelivery(message) || firstTaskLabel(message.Labels) == "" {
+			continue
+		}
+		contextTask, ok := message.Context["task"].(string)
+		if raw, present := message.Context["task"]; present && raw != nil && !ok {
+			continue
+		}
+		task, err := modelEventTaskID(contextTask, message.Labels)
+		if err != nil || task != event.task {
+			continue
+		}
+		for _, label := range message.Labels {
+			if strings.HasPrefix(label, "task:fix-of:") {
+				continue
+			}
+			if id, ok := strings.CutPrefix(label, "task:"); ok && id != event.task {
+				task = ""
+				break
+			}
+		}
+		if task == "" {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, message.Created)
+		if err != nil || !at.After(after) || !at.Before(event.at) {
+			continue
+		}
+		for _, other := range modelMessageScopes(message) {
+			for _, scope := range modelEventJoinScopes(event) {
+				if scope == other {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func newModelTaskProjection(key modelTaskKey) *modelTaskProjection {
 	return &modelTaskProjection{
 		task:        ModelTask{Task: key.task, key: key, ModelStatus: ModelUnknown, ModelReason: "delivery_missing", Cost: ModelCost{Status: "unavailable"}},
 		attribution: ModelAttribution{Status: ModelUnknown, Reason: "delivery_missing"},
-		claimKeys:   map[string]bool{}, cycles: map[modelReviewCycle]string{},
+		claimKeys:   map[string]bool{}, deliverySeats: map[string]bool{}, cycles: map[modelReviewCycle]string{},
+		briefChangedCycles: map[modelReviewCycle]bool{},
 	}
 }
 
@@ -436,6 +484,7 @@ func (s Snapshot) noteModelEscape(byID map[modelTaskKey]*modelTaskProjection, ev
 }
 
 func (s Snapshot) noteModelDelivery(byID map[modelTaskKey]*modelTaskProjection, projection *modelTaskProjection, event modelEvent, attribution modelAttributionContext, times retroDeliveryTaskTimes) {
+	projection.deliverySeats[event.seat.Handle] = true
 	projection.fixOf = event.keyForTask(event.fixOf)
 	if event.fixOf != "" {
 		s.noteModelEscape(byID, event)
@@ -490,12 +539,43 @@ func (projection *modelTaskProjection) noteModelReview(s Snapshot, attribution m
 	if event.reviewer != "" {
 		reviewerSeat.Handle = event.reviewer
 	}
+	if len(projection.deliveries) > 0 {
+		delivery := projection.deliveries[len(projection.deliveries)-1].event
+		after := delivery.recordedAt
+		for i := len(projection.reviews) - 1; i >= 0; i-- {
+			if previous := projection.reviews[i].event; previous.round != event.round {
+				if previous.at.After(after) {
+					after = previous.at
+				}
+				break
+			}
+		}
+		if event.briefChanged != "" {
+			event.briefOK = briefChangeMatches(s.Messages, event, projection.deliverySeats, after)
+		}
+	}
+	if event.briefChanged != "" && !event.briefOK {
+		projection.briefRejected++
+	}
 	review := modelReview{event: event, reviewer: s.reviewerModel(attribution, reviews,
 		retroDeliveryReviewKey{namespace: event.namespace, root: projection.task.key.root, taskRef: event.task}, reviewerSeat, event.at)}
+	if len(projection.deliveries) > 0 && event.briefOK {
+		review.cycle = modelReviewCycle{round: event.round, delivery: len(projection.deliveries)}
+		if _, counted := projection.cycles[review.cycle]; !counted {
+			projection.briefChangedCycles[review.cycle] = true
+			if !projection.verdictConflict {
+				projection.task.FinalVerdict = modelStringPointer(event.verdict)
+				projection.task.SettledAt = nil
+			}
+		}
+		projection.reviews = append(projection.reviews, review)
+		return
+	}
 	if len(projection.deliveries) == 0 {
 		projection.markOrderUnknown("review_before_delivery")
 	} else {
 		review.cycle = modelReviewCycle{round: event.round, delivery: len(projection.deliveries)}
+		delete(projection.briefChangedCycles, review.cycle)
 		switch event.verdict {
 		case "fix":
 			projection.hadFix = true
@@ -586,6 +666,8 @@ func (projection *modelTaskProjection) finish(covered bool) {
 			task.Escaped = &escaped
 		}
 		task.Rounds = len(projection.cycles)
+		task.BriefChangedRounds = len(projection.briefChangedCycles)
+		task.briefRejected = projection.briefRejected
 	}
 	if projection.verdictConflict {
 		task.FinalVerdict = nil
@@ -697,6 +779,8 @@ func (group *modelQualityAggregate) addTask(task ModelTask) {
 		group.row.Tasks.AwaitingReview++
 		return
 	}
+	group.row.BriefChangedRounds += task.BriefChangedRounds
+	group.row.BriefChangedRejected += task.briefRejected
 	if task.FirstVerdict != nil && *task.FirstVerdict == "pass" {
 		group.row.Tasks.PassFirst++
 	}

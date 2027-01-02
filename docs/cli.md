@@ -267,6 +267,7 @@ Usage:
 Configure this project after previewing every change.
 Detects Claude, Codex, Cursor, Grok, agy, pi, and OpenCode through their adapter capability probes.
 Launcher detection is probe-only; setup never calls a launcher backend.
+Setup reports missing dialog hooks for declared Claude, Codex, or Cursor seats in dialog_hooks. Setup never installs them.
 With --coordinator, an owner terminal also makes the board of a new queue; an agent session gets the command for the owner.
 When --root names a session root whose parent is .agent-mail or is named by an .amqrc ancestor, setup provisions it without appending the default session again.
 
@@ -312,6 +313,8 @@ Usage:
 Reconcile one existing AMQ session from the committed launch declaration.
 Guide: docs/launch-api.md. Recovery: docs/launch-recovery.md.
 Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.
+Direct launch reconciliation, including --dry-run and --resume-only, reports missing dialog hooks for declared Claude, Codex, or Cursor seats in dialog_hooks. Launch never installs them.
+Public API modes (--plan, --prepare, --apply, --request), launch resume, launch seat, reconciliation errors, and owner-error returns do not report dialog hooks.
 An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how the owner confirms an untrusted launch plan from a terminal outside an agent session or authorizes it explicitly with `trust_exact_subject` from that terminal.
 With an enrolled AMQ Remote machine-agent credential, each live seat gets its owner mailbox binding and an optional phone_link result (linked, off, or unavailable). Without it, phone files and output stay unchanged. Link failures do not change launch success. Explicit /amq-remote off wins.
 

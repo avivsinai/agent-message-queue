@@ -1,5 +1,8 @@
 {
   "reviewed_derived_fields": [
+    "rawConfig.Open",
+    "rawOpen.Enabled",
+    "Config.Open",
     "pageModel.Collector",
     "ProjectPane.AnswerHoldMS",
     "Snapshot.Input.Config.AnswerHold",
@@ -24,9 +27,16 @@
     "openLinkWire.ClientData",
     "openLinkWire.Authenticator",
     "openLinkWire.Signature",
+    "modelEventContext.BriefChanged",
+    "ModelTask.BriefChangedRounds",
+    "ModelQuality.BriefChangedRounds",
+    "ModelQuality.BriefChangedRejected",
     "startup_hold"
   ],
   "paths": {
+    "AnswerResult.DialogHooks[0].Harness": true,
+    "AnswerResult.DialogHooks[0].Settings": true,
+    "AnswerResult.DialogHooks[0].Message": true,
     "InboxTriage.Label": true,
     "InboxTriage.LookFor": true,
     "InboxTriage.URL": true,
@@ -1428,6 +1438,7 @@
     "Choices": false,
     "Decisions": false,
     "Mission": false,
+    "Mission.DialogHooks": false,
     "ReplacesTeam": false,
     "RepositoryID": false,
     "TrustToken": false,

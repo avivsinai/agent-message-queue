@@ -192,6 +192,30 @@ findings, and a `takeover` may occur on round 1. A `reviewed` finding may
 also have an optional `summary`: [task-tag findings](../../amq-lead/references/task-tags.md#reviewed)
 define its plain-text content, 120-code-point limit, and omission behavior.
 Events without it remain valid.
+A `reviewed` event may also carry optional `brief_changed`, set to the id of
+the AMQ message that changed the brief. A non-empty string requires a `fix`
+verdict, an empty findings list and `false_done` false. The board counts the
+round only when the referenced message exists in its retained history, carries
+the same task tag in the same message scope, and was sent after the later of
+the delivery message's send time and the time of the previous review of a different
+round, and before the
+current review. A delivery message, whether typed or a legacy `handoff` or
+`review_request`, is never a valid reference. Every ordinary `task:` label on
+the reference must name the same task. A message outside retained history makes the round count as
+rework. A message sent by any seat with a delivery processed before the review
+also makes the round count as rework. Each marked message that reaches
+verification and fails a check increments `brief_changed_rejected` once on
+the model row, so a re-sent rejected review counts again. Marks discarded
+because the verdict is not fix, findings are present, `false_done` is true,
+or the value is not a string do not count. Task JSON exposes each verified
+count in `brief_changed_rounds`. Pruning does not keep the referenced
+message. Once it is pruned, the round counts as rework. A brief change after
+a pass still costs a re-review round: pass, marked fix, pass gives two rounds
+and raises `rework_rounds_mean` by 1. The same change before the first
+verdict adds no re-review round. The board retains the raw review but does
+not add a coder rework round or findings for a verified reference. A marked
+fix leaves the task awaiting review until a later pass. Settled model rows
+count these rounds in `brief_changed_rounds`.
 
 `amq send` and `amq reply` reject a known event with a missing or mistyped
 required member, an invalid enum or a label/context id mismatch as a usage
