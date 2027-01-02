@@ -1052,24 +1052,28 @@ func TestPiNonTerminalActionGateAdvisoryPromptIDJoinsWithoutWakeHold(t *testing.
 
 // A Grok seat's prompt reads open from the marker its status relay writes.
 // Past the quiet hold a marker still on disk reads unconfirmed unless its
-// relay is proven gone. With no prompt marker nothing proves that Grok
-// reports its status, so the seat reads not_assessed, never none. agy keeps
-// its own rule past the quiet hold.
+// relay is proven gone. An unreadable Grok marker reads unconfirmed at any
+// age. With no prompt marker nothing proves that Grok reports its status, so
+// the seat reads not_assessed, never none. agy keeps its own rule past the
+// quiet hold.
 func TestDoctorReportsGrokPrompts(t *testing.T) {
 	now := time.Now()
 	past := now.Add(wakeDialogQuietHold + time.Minute)
-	relayGone := func(m *wakeDialogMarker) { m.Host = &launch.HolderIdentity{PID: 99999999, ProcessStart: "1"} }
+	relayGone := func(m *wakeDialogMarker) {
+		gone := launch.LocalHolder(99999999, "1", "")
+		m.Host = &gone
+	}
 	for _, tc := range []struct {
 		name  string
 		relay osc7501Harness
 		kind  string
 		// edit changes the marker the relay wrote.
-		edit       func(*wakeDialogMarker)
-		unreadable bool
-		closed     bool
-		at         time.Time
-		state      string
-		what       string
+		edit   func(*wakeDialogMarker)
+		spoil  string
+		closed bool
+		at     time.Time
+		state  string
+		what   string
 	}{
 		{name: "permission open", relay: grokStatus, kind: "permission", at: now, state: dialogStateOpen, what: "permission"},
 		{name: "question open", relay: grokStatus, kind: "question", at: now, state: dialogStateOpen, what: "question"},
@@ -1079,7 +1083,21 @@ func TestDoctorReportsGrokPrompts(t *testing.T) {
 		// readings are unknown, and the board took not_assessed as closed.
 		{name: "past the quiet hold, no relay recorded", relay: grokStatus, kind: "question", edit: func(m *wakeDialogMarker) { m.Host = nil }, at: past, state: dialogStateUnconfirmed, what: "question"},
 		{name: "past the quiet hold, relay in another pid namespace", relay: grokStatus, kind: "question", edit: func(m *wakeDialogMarker) { m.Host.PIDNamespace = "4026539999" }, at: past, state: dialogStateUnconfirmed, what: "question"},
-		{name: "past the quiet hold, unreadable marker", relay: grokStatus, kind: "question", unreadable: true, at: past, state: dialogStateUnconfirmed},
+		{name: "past the quiet hold, unreadable marker", relay: grokStatus, kind: "question", spoil: "bad JSON", at: past, state: dialogStateUnconfirmed},
+		// Maintainer review of the same change: an unreadable Grok marker
+		// must stay unconfirmed, including while it is still fresh.
+		{name: "fresh, mode 0000", relay: grokStatus, kind: "question", spoil: "mode 0000", at: now, state: dialogStateUnconfirmed},
+		{name: "past the quiet hold, mode 0000", relay: grokStatus, kind: "question", spoil: "mode 0000", at: past, state: dialogStateUnconfirmed},
+		{name: "fresh, mode 0644", relay: grokStatus, kind: "question", spoil: "mode 0644", at: now, state: dialogStateUnconfirmed},
+		{name: "past the quiet hold, mode 0644", relay: grokStatus, kind: "question", spoil: "mode 0644", at: past, state: dialogStateUnconfirmed},
+		{name: "fresh, symlink", relay: grokStatus, kind: "question", spoil: "symlink", at: now, state: dialogStateUnconfirmed},
+		{name: "past the quiet hold, symlink", relay: grokStatus, kind: "question", spoil: "symlink", at: past, state: dialogStateUnconfirmed},
+		{name: "fresh, too large", relay: grokStatus, kind: "question", spoil: "too large", at: now, state: dialogStateUnconfirmed},
+		{name: "past the quiet hold, too large", relay: grokStatus, kind: "question", spoil: "too large", at: past, state: dialogStateUnconfirmed},
+		{name: "fresh, bad JSON", relay: grokStatus, kind: "question", spoil: "bad JSON", at: now, state: dialogStateUnconfirmed},
+		{name: "past the quiet hold, bad JSON", relay: grokStatus, kind: "question", spoil: "bad JSON", at: past, state: dialogStateUnconfirmed},
+		{name: "fresh, bad JSON, file time in the future", relay: grokStatus, kind: "question", spoil: "future", at: now, state: dialogStateUnconfirmed},
+		{name: "past the quiet hold, bad JSON, file time in the future", relay: grokStatus, kind: "question", spoil: "future", at: past, state: dialogStateUnconfirmed},
 		{name: "relay gone", relay: grokStatus, kind: "permission", edit: relayGone, at: now, state: dialogStateNotAssessed},
 		{name: "relay gone, past the quiet hold", relay: grokStatus, kind: "permission", edit: relayGone, at: past, state: dialogStateNotAssessed},
 		{name: "prompt answered", relay: grokStatus, kind: "permission", closed: true, at: now, state: dialogStateNotAssessed},
@@ -1088,8 +1106,12 @@ func TestDoctorReportsGrokPrompts(t *testing.T) {
 		{name: "unknown event", relay: grokStatus, kind: "permission", edit: func(m *wakeDialogMarker) { m.Event = "Other" }, at: now, state: dialogStateNotAssessed},
 		{name: "agy permission open", relay: agyStatus, kind: "permission", at: now, state: dialogStateOpen, what: "permission"},
 		{name: "agy past the quiet hold", relay: agyStatus, kind: "permission", at: past, state: dialogStateNotAssessed},
+		{name: "agy past the quiet hold, unreadable marker", relay: agyStatus, kind: "permission", spoil: "bad JSON", at: past, state: dialogStateNotAssessed},
 	} {
 		t.Run(tc.relay.name+" "+tc.name, func(t *testing.T) {
+			if tc.spoil == "mode 0000" && os.Geteuid() == 0 {
+				t.Skip("mode 0000 is readable as root")
+			}
 			root := secureTempDirForTest(t)
 			if err := fsq.EnsureAgentDirs(root, "worker"); err != nil {
 				t.Fatal(err)
@@ -1105,13 +1127,13 @@ func TestDoctorReportsGrokPrompts(t *testing.T) {
 			if tc.closed {
 				sink.onState("working", "", "")
 			}
-			if tc.edit != nil || tc.unreadable {
-				path := filepath.Join(fsq.AgentBase(root, "worker"), wakeDialogFileName)
+			path := filepath.Join(fsq.AgentBase(root, "worker"), wakeDialogFileName)
+			if tc.edit != nil || tc.spoil == "bad JSON" || tc.spoil == "future" {
 				raw, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if tc.unreadable {
+				if tc.edit == nil {
 					raw = []byte("{")
 				} else {
 					var marker wakeDialogMarker
@@ -1125,6 +1147,41 @@ func TestDoctorReportsGrokPrompts(t *testing.T) {
 					raw = append(raw, '\n')
 				}
 				if err := os.WriteFile(path, raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch tc.spoil {
+			case "mode 0000":
+				if err := os.Chmod(path, 0); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+			case "mode 0644":
+				if err := os.Chmod(path, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			case "symlink":
+				target := path + ".target"
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(target, raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, path); err != nil {
+					t.Fatal(err)
+				}
+			case "too large":
+				if err := os.WriteFile(path, bytes.Repeat([]byte("x"), maxWakeMetadataFileBytes+1), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "future":
+				future := tc.at.Add(time.Hour)
+				if err := os.Chtimes(path, future, future); err != nil {
 					t.Fatal(err)
 				}
 			}

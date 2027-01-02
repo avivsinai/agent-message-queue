@@ -209,7 +209,8 @@ while dialog, model-error, and limit states retain their precedence.
   [its status relay](../wake/grok.md#dialog-guard-grok-prompts) reports, and
   the coop exec Startup markers of Claude Code, Codex and Cursor. A Grok
   prompt marker still on disk after ten minutes reads as unconfirmed unless
-  its relay is proven gone. A Grok seat with no open prompt reads
+  its relay is proven gone. An unreadable Grok marker reads as unconfirmed
+  at any age. A Grok seat with no open prompt reads
   `not_assessed`, never `none`: no marker does not prove that Grok reports
   its prompts. After a held Grok prompt, a complete `not_assessed` reading
   ends the notice under the same activity rules as `none`. A request
