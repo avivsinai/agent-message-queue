@@ -8,6 +8,14 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.349.0](https://github.com/avivsinai/agent-message-queue/compare/v0.348.0...v0.349.0) (2027-01-02)
+
+
+### Features
+
+* **board:** open popup board without token arguments ([#3391](https://github.com/avivsinai/agent-message-queue/issues/3391)) ([f1c95c2](https://github.com/avivsinai/agent-message-queue/commit/f1c95c2adcf0335c176c35d7ad40c61ae38477bc))
+* **board:** open the board on coordinator start, with a desktop gate ([#3392](https://github.com/avivsinai/agent-message-queue/issues/3392)) ([ec3adfc](https://github.com/avivsinai/agent-message-queue/commit/ec3adfc0214e244e9149fe5c94bc3369078eb6fe))
+
 ## [0.348.0](https://github.com/avivsinai/agent-message-queue/compare/v0.347.0...v0.348.0) (2027-01-01)
 
 
