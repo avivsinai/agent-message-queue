@@ -233,8 +233,32 @@ func (cfg *wakeConfig) observeSubmit(status string) bool {
 // A Darwin tty can defer assigning its read time until it is statted.
 // Keep the observation current on the wake's existing two-second tick.
 func (cfg *wakeConfig) observeArmedInput() {
-	if cfg.guardedInputEnabled() && cfg.inputGuard != nil && (cfg.hasCurrentSubmit() || !cfg.inputGuard.lastOwnRead.IsZero()) {
-		_, _ = cfg.inputGuard.sample()
+	if !cfg.guardedInputEnabled() || cfg.inputGuard == nil {
+		return
+	}
+	previousSubmit := cfg.inputGuard.lastSubmit
+	if cfg.hasCurrentSubmit() || !cfg.inputGuard.lastOwnRead.IsZero() {
+		state, err := cfg.inputGuard.sample()
+		if err == nil && cfg.inputGuard.lastSubmit.After(previousSubmit) {
+			cfg.retimeInputHold(state)
+		}
+	}
+}
+
+func (cfg *wakeConfig) retimeInputHold(state ttyInputState) {
+	g := cfg.inputGuard
+	if g.staleAt.IsZero() || cfg.doorbell.phase != wakeDoorbellRetrying || !state.hasLastRead || state.lastRead.IsZero() {
+		return
+	}
+	now := cfg.wakeDoorbellNow()
+	base := state.lastRead
+	if base.After(now) {
+		base = g.seenFutureRead(base, now)
+	}
+	if release, kind, ok := cfg.staleReleaseAt(state.lastRead, base, true); ok {
+		cfg.setInputHold(release, kind)
+		cfg.retryWhenInputStale(now)
+		persistWakeDoorbellStatusBestEffort(cfg)
 	}
 }
 
@@ -302,7 +326,7 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 		// A clock step can leave a valid read stamp in the future. Its age is
 		// unknown, so the release time runs from when the wake first saw it.
 		since := g.seenFutureRead(state.lastRead, now)
-		if release, kind, ok := cfg.staleReleaseAt(since, armed); ok && state.pendingBytes == 0 {
+		if release, kind, ok := cfg.staleReleaseAt(state.lastRead, since, armed); ok && state.pendingBytes == 0 {
 			if !now.Before(release) {
 				return inputStale
 			}
@@ -320,7 +344,7 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 		// follow bytes the reader has not taken.
 		return inputUnknown
 	}
-	if release, kind, ok := cfg.staleReleaseAt(state.lastRead, armed); ok {
+	if release, kind, ok := cfg.staleReleaseAt(state.lastRead, state.lastRead, armed); ok {
 		if !now.Before(release) {
 			return inputStale
 		}
@@ -370,14 +394,14 @@ func (cfg *wakeConfig) staleReleaseFor() time.Duration {
 
 // staleReleaseAt combines the ordinary read wait with the likely-draft wait.
 // base is the first observation time for a future terminal read.
-func (cfg *wakeConfig) staleReleaseAt(base time.Time, armed bool) (time.Time, string, bool) {
+func (cfg *wakeConfig) staleReleaseAt(read, base time.Time, armed bool) (time.Time, string, bool) {
 	stale := cfg.staleReleaseFor()
 	if stale <= 0 {
 		return time.Time{}, "", false
 	}
 	release, kind := base.Add(stale), "read"
 	g := cfg.inputGuard
-	if armed && g.draftSensorRunning.Load() {
+	if armed && read.After(g.lastSubmit) && g.draftSensorRunning.Load() {
 		keyAt := g.lastKeyAtTime()
 		if keyAt.After(g.lastSubmit) {
 			kind = "draft"

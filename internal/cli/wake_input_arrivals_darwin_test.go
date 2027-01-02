@@ -123,12 +123,85 @@ func TestWakeDraftSensorFutureKeyUsesFirstObservation(t *testing.T) {
 	h := newInjectedDraftSensor(t)
 	h.cfg.inputGuard.recordInputArrival(1, h.now)
 	h.now = h.now.Add(-time.Hour)
-	h.submitAt = h.now
+	h.submitAt = h.now.Add(-time.Second)
 	h.lastRead = h.now
 	want := h.now.Add(hookStaleReleaseTime)
 	h.expectRelease(want)
 	if h.cfg.inputGuard.staleKind != "draft" {
 		t.Fatalf("input hold kind = %q, want draft", h.cfg.inputGuard.staleKind)
+	}
+}
+
+// Review finding: a delayed Enter arrival after its submit stamp looked like a new draft key.
+func TestWakeDraftSensorDelayedSubmitEnterKeepsOrdinaryRelease(t *testing.T) {
+	h := newInjectedDraftSensor(t)
+	submittedAt := h.now
+	h.submitAt = submittedAt
+	h.lastRead = submittedAt
+
+	// The Enter was read before the submit hook, but the watcher is scheduled
+	// only after the hook has written its stamp.
+	h.now = submittedAt.Add(time.Second)
+	h.cfg.inputGuard.recordInputArrival(1, h.now)
+	h.expectRelease(h.lastRead.Add(30 * time.Second))
+}
+
+// Review finding: a later submit left the old draft deadline and presence release in place.
+func TestWakeDraftSensorLaterSubmitRetimesScheduledDraftHold(t *testing.T) {
+	var lastReadOffset time.Duration
+	h, t0 := heldByDraftKeysHarness(t, func(time.Duration) time.Duration {
+		return lastReadOffset
+	})
+	dir, err := openExistingWakeAgentDir(h.root, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dir.Close() }()
+	h.cfg.recordDoorbellStatus = func(parked bool, attempts uint, kind, until string) error {
+		return setWakeDoorbellStatusInDir(dir, "codex", parked, attempts, kind, until)
+	}
+	h.send("pending", "normal")
+	_, rang := followDoorbell(h, t0, 155*time.Second)
+	if rang {
+		t.Fatal("draft doorbell rang before its release")
+	}
+	if got := h.deadline(); !got.Equal(t0.Add(275 * time.Second)) {
+		t.Fatalf("test setup deadline = %s, want t0+275s", got)
+	}
+
+	lastReadOffset = 160 * time.Second
+	submittedAt := t0.Add(lastReadOffset)
+	h.cfg.inputGuard.submitTime = func() time.Time { return submittedAt }
+	h.now = submittedAt.Add(2 * time.Second)
+	h.cfg.observeArmedInput()
+
+	wantRelease := submittedAt.Add(30 * time.Second)
+	if got := h.deadline(); !got.Equal(wantRelease) {
+		t.Fatalf("deadline after later submit = %s, want ordinary read release %s", got, wantRelease)
+	}
+	record, _ := readWakeInputHoldPresenceFixture(t, h)
+	if record.InputHold != "read" || record.InputHoldUntil != wantRelease.UTC().Format(time.RFC3339Nano) {
+		t.Fatalf("presence after later submit = %q until %q, want read until %s",
+			record.InputHold, record.InputHoldUntil, wantRelease)
+	}
+	args := []string{"amq", "wake", "--root", h.root, "--me", "codex"}
+	writeWakeLockForTest(t, h.root, "codex", wakeLock{
+		PID: 4242, ProcessStart: "verified-start", BootID: "verified-boot", Executable: "amq",
+		Generation: "retime-generation", Args: args,
+	})
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		return wakeProcessInfo{PID: pid, Running: true, StartToken: "verified-start", BootID: "verified-boot",
+			Executable: "/usr/local/bin/amq", Args: args}
+	})
+	output, err := captureEnvStdout(t, func() error {
+		return runWakeCheck([]string{"--root", h.root, "--me", "codex"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLine := "input hold: recent terminal input until " + wantRelease.UTC().Format("15:04:05") + " UTC"
+	if !strings.Contains(output, wantLine) {
+		t.Fatalf("wake check lacks retimed release %q:\n%s", wantLine, output)
 	}
 }
 
@@ -145,6 +218,7 @@ func TestWakeDraftSensorLaterFocusDoesNotExtendDraft(t *testing.T) {
 func TestWakeDraftSensorHebrewWaitsFiveMinutes(t *testing.T) {
 	h := newInjectedDraftSensor(t)
 	h.cfg.inputGuard.recordInputArrival(2, h.now)
+	h.lastRead = h.now
 	keyAt := h.cfg.inputGuard.lastKeyAtTime()
 	if keyAt.IsZero() {
 		t.Fatal("Hebrew key did not set lastKeyAt")
