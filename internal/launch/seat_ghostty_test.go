@@ -426,6 +426,7 @@ func TestGhosttyReplaceSeatPreflightRefusalsAndStop(t *testing.T) {
 		}
 	})
 
+	// Review finding: replacement of a merged-away seat must include the terminal-close and same-command remedy.
 	t.Run("moved_terminal_outside_window_refused", func(t *testing.T) {
 		f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
 		_, oldID, err := ghosttySeatIndex(f.base.binding(t), "coder")
@@ -442,6 +443,9 @@ func TestGhosttyReplaceSeatPreflightRefusalsAndStop(t *testing.T) {
 		if res.ExitCode != 6 || res.Reason != "seat_leaf_moved" {
 			t.Fatalf("moved terminal = %+v", res)
 		}
+		if res.Remedy == nil || !strings.Contains(*res.Remedy, "close this team's terminals by hand") || !strings.Contains(*res.Remedy, "then run the same command again") {
+			t.Fatalf("moved terminal remedy = %q, want terminal-close and same-command remedy", seatRemedy(res))
+		}
 	})
 
 	t.Run("vanished_sole_window_refused", func(t *testing.T) {
@@ -450,6 +454,26 @@ func TestGhosttyReplaceSeatPreflightRefusalsAndStop(t *testing.T) {
 		res := ReplaceSeat(f.replace)
 		if res.ExitCode != 6 || res.Reason != "seat_terminal_absent" {
 			t.Fatalf("vanished sole window = %+v", res)
+		}
+	})
+
+	t.Run("vanished_sole_tab_names_tab", func(t *testing.T) {
+		f := newGhosttySeatFixture(t, []string{"solo"}, "solo", false)
+		addGhosttySiblingTeamTab(f.base.fake)
+		closeGhosttyTestTeamTab(t, f.base.fake, f.base.binding(t))
+		res := ReplaceSeat(f.replace)
+		if res.ExitCode != 6 || res.Reason != "seat_terminal_absent" || res.Remedy == nil || !strings.Contains(*res.Remedy, "team tab") {
+			t.Fatalf("vanished sole tab = %+v, want a tab-specific refusal", res)
+		}
+	})
+
+	t.Run("dragged_tab_shows_terminal_close_remedy", func(t *testing.T) {
+		f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
+		addGhosttySiblingTeamTab(f.base.fake)
+		dragGhosttyTestMainTabToNewWindow(t, f.base.fake, f.base.binding(t))
+		res := ReplaceSeat(f.replace)
+		if res.ExitCode != 6 || res.Remedy == nil || !strings.Contains(*res.Remedy, "close this team's terminals by hand") {
+			t.Fatalf("dragged tab = %+v, want terminal-close remedy", res)
 		}
 	})
 
@@ -864,6 +888,7 @@ func TestGhosttyRemoveSeatHappyPathAndRefusals(t *testing.T) {
 		}
 	})
 
+	// Review finding: removal of a merged-away seat must include the terminal-close and same-command remedy.
 	t.Run("moved_seat", func(t *testing.T) {
 		t.Parallel()
 		moved := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
@@ -877,8 +902,12 @@ func TestGhosttyRemoveSeatHappyPathAndRefusals(t *testing.T) {
 			tabID:     "other-tab",
 			terminals: []string{oldID},
 		})
-		if res := RemoveSeat(moved.remove); res.ExitCode != 6 || res.Reason != "seat_leaf_moved" {
+		res := RemoveSeat(moved.remove)
+		if res.ExitCode != 6 || res.Reason != "seat_leaf_moved" {
 			t.Fatalf("moved terminal remove = %+v", res)
+		}
+		if res.Remedy == nil || !strings.Contains(*res.Remedy, "close this team's terminals by hand") || !strings.Contains(*res.Remedy, "then run the same command again") {
+			t.Fatalf("moved terminal remove remedy = %q, want terminal-close and same-command remedy", seatRemedy(res))
 		}
 	})
 

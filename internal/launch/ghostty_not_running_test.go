@@ -204,7 +204,7 @@ func testGhosttyCreateStart(t *testing.T, rows []ghosttyCreateStartRow) {
 					starts++
 				}
 			}
-			start, window := slices.Index(ops, "launch"), slices.Index(ops, "new-window")
+			start, window := slices.Index(ops, "launch"), slices.Index(ops, "new-tab")
 			if starts != tc.starts || (tc.refused != "" && window != -1) || (tc.refused == "" && start > window) ||
 				(start != -1 && slices.Contains(ops[start:], "app-running")) {
 				t.Fatalf("Create ran %d starts, ops %v", starts, ops)
@@ -236,7 +236,7 @@ func TestGhosttyInspectChecksProcessOnce(t *testing.T) {
 		status          InspectStatus
 		ops             []string
 	}{
-		{"running", false, false, 0, InspectPresent, []string{"app-version", "list-windows", "app-generation", "window-terminals"}},
+		{"running", false, false, 0, InspectPresent, []string{"app-version", "list-windows", "app-generation", "tab-terminals"}},
 		{"stopped", true, false, 0, InspectAbsent, []string{"app-version", "app-running"}},
 		{"stopped, saved pid reused", true, false, 3600, InspectAbsent, []string{"app-version", "app-running"}},
 		// Outside the 1 s window that covers launch date against kernel start.

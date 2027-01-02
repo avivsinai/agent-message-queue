@@ -48,7 +48,7 @@ func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingReco
 		return fail(fmt.Errorf("%w; inspect amq cleanup --launch-journal --root %s --dry-run, then launch again", err, shellQuote(req.Root.Base())))
 	}
 	agent := req.Plan.Agents[0]
-	terminals, err := b.windowTerminals(context.Background(), windowID)
+	terminals, err := b.bindingTerminals(context.Background(), baseline)
 	if err != nil {
 		return fail(err)
 	}
@@ -103,13 +103,13 @@ func (b *GhosttyBackend) addDeclaredSeat(req CreateRequest, baseline BindingReco
 					return fail(fmt.Errorf("seat %s lost Ghostty terminal %s but process %d is not proven gone (%s); after it exits, run amq launch again", agent.Handle, journaled, holder.PID, detail))
 				}
 			} else if prior.State != ExecutionPending {
-				return fail(fmt.Errorf("seat %s lost Ghostty terminal %s with no holder proof for ticket state %s; %s", agent.Handle, journaled, prior.State, ghosttyRecreateWindowRemedy(req.ProjectRoot, req.Session)))
+				return fail(fmt.Errorf("seat %s lost Ghostty terminal %s with no holder proof for ticket state %s; %s", agent.Handle, journaled, prior.State, ghosttyRecreateTabRemedy(req.ProjectRoot, req.Session)))
 			}
 			if req.JoinRearm == nil {
-				return fail(fmt.Errorf("ghostty join re-arm is unavailable; %s", ghosttyRecreateWindowRemedy(req.ProjectRoot, req.Session)))
+				return fail(fmt.Errorf("ghostty join re-arm is unavailable; %s", ghosttyRecreateTabRemedy(req.ProjectRoot, req.Session)))
 			}
 			if err := req.JoinRearm(agent.Handle); err != nil {
-				return fail(fmt.Errorf("%w; %s", err, ghosttyRecreateWindowRemedy(req.ProjectRoot, req.Session)))
+				return fail(fmt.Errorf("%w; %s", err, ghosttyRecreateTabRemedy(req.ProjectRoot, req.Session)))
 			}
 		}
 		opened = true

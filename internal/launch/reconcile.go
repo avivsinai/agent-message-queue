@@ -269,6 +269,8 @@ type ReconcileResult struct {
 	// Joined is set when the launch added seats to a layout that was already
 	// open, also on the retry of such a join after a crash.
 	Joined bool `json:"-"`
+	// NewWindow records the surface Ghostty actually created for human output.
+	NewWindow bool `json:"-"`
 	// Remedy carries an operator command on an action-required outcome.
 	// Reason stays the stable machine code.
 	Remedy string `json:"remedy,omitempty"`
@@ -1217,8 +1219,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		}
 		result.Placement = resolvedPlacement
 	}
+	if backendName == LauncherGhostty && create.Outcome == OutcomeCreated && joinBinding == nil && !create.NewWindow {
+		create.Binding.Placement.Effective.Target = PlacementTargetCurrentWindow
+	}
 	result.Outcome, result.Commands = create.Outcome, create.Commands
-	result.Joined = joinBinding != nil
+	result.Joined, result.NewWindow = joinBinding != nil, create.NewWindow
 	if create.Outcome == OutcomeUnsupported {
 		reason := create.Reason
 		if reason == "" {
@@ -1548,7 +1553,7 @@ func classifyJournalRecovery(request ReconcileRequest, journal LaunchJournal, bi
 			result.Outcome, result.Reason = OutcomeActionRequired, "launch_recovery_identity_mismatch"
 			return journal.Backend, backend, detect, CreateResult{}, false, nil
 		}
-		create := CreateResult{Outcome: OutcomeCreated, Profile: journal.Profile, Binding: reclaim.Binding}
+		create := CreateResult{Outcome: OutcomeCreated, Profile: journal.Profile, Binding: reclaim.Binding, NewWindow: reclaim.Binding.Placement.Effective.Target == PlacementTargetNewWindow}
 		return journal.Backend, backend, detect, create, true, nil
 	case ReclaimIncomplete:
 		result.Outcome, result.Reason = OutcomeActionRequired, "launch_recovery_incomplete"
@@ -1560,6 +1565,12 @@ func classifyJournalRecovery(request ReconcileRequest, journal LaunchJournal, bi
 			result.Reason = "ghostty_orphan_unclassified"
 			if reclaim.Evidence == ghosttyHiddenEvidence {
 				result.Remedy = ghosttyHiddenRemedy
+			}
+			if reclaim.ghosttyTabMissing {
+				result.Remedy = ghosttyMissingTabRemedy(request.ProjectRoot, request.Session)
+			}
+			if result.Remedy == "" {
+				result.Remedy = ghosttyOrphanRemedy(journal, request.Root.Base())
 			}
 		} else {
 			result.Reason = "launch_recovery_unknown"
@@ -2455,6 +2466,9 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 		}
 		if inspection.Evidence == ghosttyHiddenEvidence {
 			result.Remedy = ghosttyHiddenRemedy
+		}
+		if inspection.ghosttyTabMissing {
+			result.Remedy = ghosttyMissingTabRemedy(request.ProjectRoot, request.Session)
 		}
 		if boundBackend.Detect().Profile.Backend == LauncherGhostty && len(inspection.MissingSeats) > 0 {
 			result.Remedy = ghosttyMissingSeatRemedy(inspection.MissingSeats, request.ProjectRoot, request.Session)

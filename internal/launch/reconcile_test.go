@@ -1216,7 +1216,7 @@ func TestGhosttyReconcileReportsExitedNoTurnCodexRemedy(t *testing.T) {
 		t.Fatalf("stale rows changed: %+v", attached.Agents)
 	}
 	command := "cd " + shellQuote(f.request.ProjectRoot) + " && amq launch --session " + shellQuote(f.request.Session) + " --launcher ghostty --allow-fresh-fallback"
-	want := "seat(s) codex have no saved conversation to resume; if this session's window is open, let the other seats finish their turns and close it; then run " + command + " from a separate terminal: saved seats resume and codex start a new conversation"
+	want := "seat(s) codex have no saved conversation to resume; if this team's tab is open, let the other seats finish their turns and close it; then run " + command + " from a separate terminal: saved seats resume and codex start a new conversation"
 	if attached.Remedy != want {
 		t.Fatalf("attached remedy=%q want %q", attached.Remedy, want)
 	}

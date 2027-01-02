@@ -100,12 +100,12 @@ func ghosttySeatIndex(b BindingRecord, handle string) (int, string, error) {
 func (j LaunchJournal) ghosttyRecoveryRemedy() string {
 	window, _, _ := parseGhosttyWindowResource(j.GhosttySeat.Baseline)
 	seat := j.GhosttySeat.Handle
-	target := "the window for a partial split"
+	target := "this team's tab for a partial split"
 	if j.CandidateBinding != nil {
 		_, id, _ := ghosttySeatIndex(*j.CandidateBinding, seat)
 		target = "terminal " + id
 	}
-	return fmt.Sprintf("inspect %s for seat %s in Ghostty window %s. Let surviving turns finish before closing the window. "+
+	return fmt.Sprintf("inspect %s for seat %s in Ghostty window %s. Let surviving turns finish before closing this team's tab. "+
 		"Inspect the saved intent with amq cleanup --launch-journal --root %s --dry-run. After resolving the partial launch, "+
 		"repeat without --dry-run to abandon it and run amq launch --session %s from %s",
 		target, seat, window, shellQuote(j.RootIdentity), shellQuote(j.Session), shellQuote(j.ProjectIdentity))
@@ -186,7 +186,7 @@ func (b *GhosttyBackend) seatInventory(ctx context.Context, binding BindingRecor
 	if err != nil || !slices.Contains(windows, window) {
 		return "", nil, errors.New("bound Ghostty window is unavailable")
 	}
-	ids, err := b.windowTerminals(ctx, window)
+	ids, err := b.bindingTerminals(ctx, binding)
 	if err != nil {
 		return "", nil, err
 	}

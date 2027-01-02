@@ -30,7 +30,21 @@ const (
 	ghosttyWindowPrefix        = "ghostty:v1:window:"
 	ghosttyTabPrefix           = "ghostty:v1:tab:"
 	ghosttyTerminalPrefix      = "ghostty:v1:terminal:"
+	ghosttyTabMissingAnswer    = "tab-missing"
+	ghosttyTabMissingRemedy    = "close this team's terminals by hand, then run the same command again"
 )
+
+var (
+	errGhosttyTabMissing = errors.New("ghostty tab is missing")
+	errGhosttyTabAbsent  = errors.New("ghostty tab and its bound terminals are absent")
+	errGhosttyTabUnknown = errors.New("bound terminals remain outside this team's Ghostty tab; " + ghosttyTabMissingRemedy)
+)
+
+type ghosttyGeneration struct {
+	windowID  string
+	tabID     string
+	terminals []string
+}
 
 // GhosttyBackend manages one Ghostty window per AMQ project/session generation
 // on macOS via AppleScript.
@@ -42,7 +56,7 @@ type GhosttyBackend struct {
 	hostname    func() (string, error)
 	getenv      func(string) string
 	mu          sync.Mutex
-	generations map[string]string
+	generations map[string]ghosttyGeneration
 	// seenRunning records that this backend saw Ghostty run. Reads skip the
 	// process check while it is set, and each Detect sets it again.
 	// SHORTCUT: if Ghostty quits during one command, a later read can start it
@@ -58,7 +72,7 @@ func NewGhosttyBackend() *GhosttyBackend {
 		ttyColumns: readGhosttyTTYColumns, logf: log.Printf,
 		hostname: os.Hostname, getenv: os.Getenv,
 		processStart: func(pid int) string { return inspectProcess(pid).StartToken },
-		generations:  make(map[string]string),
+		generations:  make(map[string]ghosttyGeneration),
 	}
 	b.run = b.runCommand
 	return b
@@ -237,16 +251,18 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 	if err != nil {
 		return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("snapshot ghostty windows before create: %w", err)}
 	}
+	newWindow := len(before) == 0
 	createCtx, createCancel := b.createCallContext()
-	created, err := b.run(createCtx, "new-window", req.ProjectRoot)
+	created, err := b.run(createCtx, "new-tab", req.ProjectRoot)
 	createCancel()
 	if err != nil {
-		return CreateResult{}, b.reconcileCreateFailure(before, "", false, fmt.Errorf("create ghostty window: %w", err))
+		return CreateResult{}, b.reconcileCreateFailure(before, "", "", generation, nil, newWindow, false, fmt.Errorf("create ghostty surface: %w", err))
 	}
-	windowID, tabID, firstTerminal, err := parseGhosttyCreatedWindow(created)
+	windowID, tabID, firstTerminal, createdNewWindow, err := parseGhosttyCreatedWindow(created)
 	if err != nil {
-		return CreateResult{}, b.reconcileCreateFailure(before, "", false, err)
+		return CreateResult{}, b.reconcileCreateFailure(before, "", "", generation, nil, newWindow, false, err)
 	}
+	newWindow = createdNewWindow
 	terminalIDs := make([]string, len(req.Plan.Agents))
 	terminalIDs[0] = firstTerminal
 	mainPlan := ghosttyMainSplitPlan(len(req.Plan.Agents), preview.Effective.ConsultantCount())
@@ -264,25 +280,25 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 		splitBefore, snapErr := b.listWindowIDs(splitSnapCtx)
 		splitSnapCancel()
 		if snapErr != nil {
-			return CreateResult{}, b.reconcileCreateFailure(before, windowID, false, fmt.Errorf("snapshot ghostty windows before split: %w", snapErr))
+			return CreateResult{}, b.reconcileCreateFailure(before, windowID, tabID, generation, terminalIDs, newWindow, false, fmt.Errorf("snapshot ghostty windows before split: %w", snapErr))
 		}
 		splitCtx, splitCancel := b.createCallContext()
 		splitRaw, splitErr := b.run(splitCtx, "split", terminalIDs[parent], req.ProjectRoot, direction)
 		splitCancel()
 		if splitErr != nil {
-			return CreateResult{}, b.reconcileCreateFailure(splitBefore, windowID, false, fmt.Errorf("create ghostty split for %s: %w", agent.Handle, splitErr))
+			return CreateResult{}, b.reconcileCreateFailure(splitBefore, windowID, tabID, generation, terminalIDs, newWindow, false, fmt.Errorf("create ghostty split for %s: %w", agent.Handle, splitErr))
 		}
 		terminalID, splitErr := parseGhosttyTerminalID(splitRaw)
 		if splitErr != nil {
-			return CreateResult{}, b.reconcileCreateFailure(splitBefore, windowID, false, fmt.Errorf("ghostty split for %s: %w", agent.Handle, splitErr))
+			return CreateResult{}, b.reconcileCreateFailure(splitBefore, windowID, tabID, generation, terminalIDs, newWindow, false, fmt.Errorf("ghostty split for %s: %w", agent.Handle, splitErr))
 		}
 		terminalIDs[split.Seat] = terminalID
 	}
 	if err := b.waitHealthy(context.Background(), terminalIDs); err != nil {
-		return CreateResult{}, b.reconcileCreateFailure(before, windowID, false, err)
+		return CreateResult{}, b.reconcileCreateFailure(before, windowID, tabID, generation, terminalIDs, newWindow, false, err)
 	}
 	if err := b.layoutCreatedTerminals(windowID, preview.Effective, terminalIDs); err != nil {
-		return CreateResult{}, b.reconcileCreateFailure(before, windowID, false, err)
+		return CreateResult{}, b.reconcileCreateFailure(before, windowID, tabID, generation, terminalIDs, newWindow, false, err)
 	}
 	for i, agent := range req.Plan.Agents {
 		line := agentCommand(req, agent)
@@ -290,13 +306,13 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 		_, err := b.run(inputCtx, "input-text", terminalIDs[i], line)
 		inputCancel()
 		if err != nil {
-			return CreateResult{}, b.reconcileCreateFailure(before, windowID, true, fmt.Errorf("send ghostty command for %s: %w", agent.Handle, err))
+			return CreateResult{}, b.reconcileCreateFailure(before, windowID, tabID, generation, terminalIDs, newWindow, true, fmt.Errorf("send ghostty command for %s: %w", agent.Handle, err))
 		}
 		enterCtx, enterCancel := b.inspectCallContext()
 		_, err = b.run(enterCtx, "send-key-enter", terminalIDs[i])
 		enterCancel()
 		if err != nil {
-			return CreateResult{}, b.reconcileCreateFailure(before, windowID, true, fmt.Errorf("submit ghostty command for %s: %w", agent.Handle, err))
+			return CreateResult{}, b.reconcileCreateFailure(before, windowID, tabID, generation, terminalIDs, newWindow, true, fmt.Errorf("submit ghostty command for %s: %w", agent.Handle, err))
 		}
 	}
 	resources := ghosttyBindingResources(windowID, tabID, nonce, req.Plan, terminalIDs)
@@ -315,6 +331,9 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 		Resources:   ResourceIdentitySet{Version: ResourceSetVersion, Resources: resources},
 		Placement:   preview,
 	}
+	if !newWindow {
+		binding.Placement.Effective.Target = PlacementTargetCurrentWindow
+	}
 	if err := binding.Validate(); err != nil {
 		return CreateResult{}, err
 	}
@@ -323,11 +342,11 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 			return CreateResult{}, fmt.Errorf("persist ghostty candidate binding: %w", err)
 		}
 	}
-	b.rememberGeneration(nonce, windowID)
+	b.rememberGeneration(binding)
 	if err := b.nameCreatedTerminals(context.Background(), windowID, tabID, req, terminalIDs); err != nil {
 		b.warnGhosttyTitle(err)
 	}
-	return CreateResult{Outcome: OutcomeCreated, Profile: binding.Profile, Binding: binding}, nil
+	return CreateResult{Outcome: OutcomeCreated, Profile: binding.Profile, Binding: binding, NewWindow: newWindow}, nil
 }
 
 func (b *GhosttyBackend) warnGhosttyTitle(err error) {
@@ -339,7 +358,7 @@ func (b *GhosttyBackend) warnGhosttyTitle(err error) {
 }
 
 func (b *GhosttyBackend) nameCreatedTerminals(ctx context.Context, windowID, tabID string, req CreateRequest, terminalIDs []string) error {
-	if len(req.Titles) == 0 {
+	if len(req.Titles) == 0 && tabID == "" {
 		return nil
 	}
 	args := []string{"name-overrides", windowID, tabID, req.Session}
@@ -350,7 +369,7 @@ func (b *GhosttyBackend) nameCreatedTerminals(ctx context.Context, windowID, tab
 		}
 		args = append(args, terminalIDs[i], title)
 	}
-	if len(args) == 4 {
+	if len(args) == 4 && tabID == "" {
 		return nil
 	}
 	ctx, cancel := titleContext(ctx)
@@ -404,7 +423,7 @@ func (b *GhosttyBackend) layoutCreatedTerminals(windowID string, layout Placemen
 	return nil
 }
 
-func (b *GhosttyBackend) reconcileCreateFailure(before []string, knownWindowID string, inputSent bool, cause error) error {
+func (b *GhosttyBackend) reconcileCreateFailure(before []string, knownWindowID, knownTabID, generation string, knownTerminalIDs []string, newWindow, inputSent bool, cause error) error {
 	if inputSent {
 		return cause
 	}
@@ -417,6 +436,9 @@ func (b *GhosttyBackend) reconcileCreateFailure(before []string, knownWindowID s
 	newIDs := ghosttyIDsNotIn(listed, before)
 	if knownWindowID == "" {
 		if len(newIDs) == 0 {
+			if !newWindow {
+				return fmt.Errorf("%w (ghostty tab creation is unacknowledged; unknown, never guessed)", cause)
+			}
 			return fmt.Errorf("%w (no new ghostty window appeared)", cause)
 		}
 		return fmt.Errorf("%w (unacknowledged ghostty windows %s; unknown, never guessed)", cause, strings.Join(newIDs, ","))
@@ -424,8 +446,13 @@ func (b *GhosttyBackend) reconcileCreateFailure(before []string, knownWindowID s
 	if !slices.Contains(listed, knownWindowID) {
 		return fmt.Errorf("%w (acknowledged ghostty window %s is absent)", cause, knownWindowID)
 	}
-	if _, closeErr := b.run(ctx, "close-window", knownWindowID); closeErr != nil {
-		return fmt.Errorf("%w (close orphan %s: %v)", cause, knownWindowID, closeErr)
+	for _, id := range knownTerminalIDs {
+		if id == "" {
+			continue
+		}
+		if _, closeErr := b.run(ctx, "close-terminal", id, knownWindowID, generation); closeErr != nil {
+			return fmt.Errorf("%w (close orphan terminal %s: %v)", cause, id, closeErr)
+		}
 	}
 	extras := make([]string, 0, len(newIDs))
 	for _, id := range newIDs {
@@ -434,9 +461,9 @@ func (b *GhosttyBackend) reconcileCreateFailure(before []string, knownWindowID s
 		}
 	}
 	if len(extras) > 0 {
-		return fmt.Errorf("%w (closed orphan %s; ambiguous extra windows %s, unknown, never guessed)", cause, knownWindowID, strings.Join(extras, ","))
+		return fmt.Errorf("%w (closed known orphan terminals in tab %s; ambiguous extra windows %s, unknown, never guessed)", cause, knownTabID, strings.Join(extras, ","))
 	}
-	return fmt.Errorf("%w (closed orphan ghostty window %s)", cause, knownWindowID)
+	return fmt.Errorf("%w (closed known orphan ghostty terminals in tab %s)", cause, knownTabID)
 }
 
 func ghosttyIDsNotIn(listed, before []string) []string {
@@ -576,19 +603,26 @@ func (b *GhosttyBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 		if live == 0 {
 			return ReclaimResult{Status: ReclaimAbsent, Evidence: "journaled ghostty terminals are absent"}, nil
 		}
-		return ReclaimResult{Status: ReclaimUnknown, Evidence: "ghostty window id is absent while terminals remain"}, nil
+		return ReclaimResult{Status: ReclaimUnknown, Evidence: fmt.Errorf("%d %w", live, errGhosttyTabUnknown).Error(), ghosttyTabMissing: true}, nil
 	}
 	if windowID == "" {
 		return ReclaimResult{Status: ReclaimIncomplete, Evidence: "journal has no ghostty window identity"}, nil
 	}
-	live, err := b.windowTerminals(ctx, windowID)
+	saved := cmp.Or(req.Journal.Binding, req.Journal.CandidateBinding)
+	live, err := b.bindingTerminals(ctx, *saved)
+	if errors.Is(err, errGhosttyTabAbsent) {
+		return ReclaimResult{Status: ReclaimAbsent, Evidence: err.Error()}, nil
+	}
+	if errors.Is(err, errGhosttyTabUnknown) {
+		return ReclaimResult{Status: ReclaimUnknown, Evidence: err.Error(), ghosttyTabMissing: true}, nil
+	}
 	if err != nil {
 		return ReclaimResult{Status: ReclaimUnknown, Evidence: err.Error()}, nil
 	}
 	if !sameStringSet(live, want) {
 		return ReclaimResult{
 			Status: ReclaimIncomplete, Evidence: "ghostty terminal inventory differs from journal",
-			Resources: ghosttyBindingResources(windowID, "", req.Journal.LaunchNonce, req.Journal.Plan, live),
+			Resources: ghosttyBindingResources(windowID, ghosttyJournalTab(req.Journal), req.Journal.LaunchNonce, req.Journal.Plan, live),
 		}, nil
 	}
 	resources := ghosttyBindingResources(windowID, ghosttyJournalTab(req.Journal), req.Journal.LaunchNonce, req.Journal.Plan, live)
@@ -606,7 +640,7 @@ func (b *GhosttyBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 		InstanceIdentity: req.Journal.InstanceIdentity, Profile: req.Journal.Profile,
 		LaunchNonce: req.Journal.LaunchNonce,
 		Resources:   ResourceIdentitySet{Version: ResourceSetVersion, Resources: resources},
-		Placement:   req.Journal.Placement,
+		Placement:   saved.Placement,
 	}
 	if !detect.Available || compareHostIdentity(binding.HostIdentity, detect.hostIdentity()) != identityMatch ||
 		detect.InstanceIdentity != binding.InstanceIdentity || ghosttyProfile().Identity() != binding.Profile {
@@ -642,6 +676,16 @@ func (b *GhosttyBackend) inspect(ctx context.Context, binding BindingRecord) (In
 		if b.savedGhosttyHidden(generation) {
 			return InspectResult{Status: InspectUnknown, Evidence: ghosttyHiddenEvidence, ActionRequired: true}, nil
 		}
+		if !b.seenRunning.Load() {
+			return InspectResult{Status: InspectAbsent, Evidence: "ghostty window is absent"}, nil
+		}
+		live, liveErr := b.countLiveTerminals(ctx, want)
+		if liveErr != nil {
+			return InspectResult{Status: InspectUnknown, Evidence: liveErr.Error(), ActionRequired: true}, nil
+		}
+		if live > 0 {
+			return InspectResult{Status: InspectUnknown, Evidence: fmt.Errorf("%d %w", live, errGhosttyTabUnknown).Error(), ActionRequired: true, ghosttyTabMissing: true}, nil
+		}
 		return InspectResult{Status: InspectAbsent, Evidence: "ghostty window is absent"}, nil
 	}
 	liveGeneration, err := b.run(ctx, "app-generation")
@@ -651,7 +695,13 @@ func (b *GhosttyBackend) inspect(ctx context.Context, binding BindingRecord) (In
 	if liveGeneration != generation {
 		return InspectResult{Status: InspectAbsent, Evidence: "ghostty application generation changed"}, nil
 	}
-	live, err := b.windowTerminals(ctx, windowID)
+	live, err := b.bindingTerminals(ctx, binding)
+	if errors.Is(err, errGhosttyTabAbsent) {
+		return InspectResult{Status: InspectAbsent, Evidence: err.Error()}, nil
+	}
+	if errors.Is(err, errGhosttyTabUnknown) {
+		return InspectResult{Status: InspectUnknown, Evidence: err.Error(), ActionRequired: true, ghosttyTabMissing: true}, nil
+	}
 	if err != nil {
 		return InspectResult{}, err
 	}
@@ -729,7 +779,7 @@ func ghosttyMissingSeatRemedy(missing []GhosttySeatEvidence, project, session st
 	for i, seat := range missing {
 		handles[i] = seat.Handle
 	}
-	return "missing seat(s) " + strings.Join(handles, ", ") + " in Ghostty window " + missing[0].TabGroup + "; " + ghosttyRecreateWindowRemedy(project, session)
+	return "missing seat(s) " + strings.Join(handles, ", ") + " in Ghostty window " + missing[0].TabGroup + "; " + ghosttyRecreateTabRemedy(project, session)
 }
 
 func relaunchCommand(project, session, launcher string) string {
@@ -740,14 +790,32 @@ func relaunchCommand(project, session, launcher string) string {
 	return command
 }
 
-func ghosttyRecreateWindowRemedy(project, session string) string {
-	return "let surviving seats finish their turns, close this window, then run " + relaunchCommand(project, session, LauncherGhostty) + " from a separate terminal to recreate the fleet with saved conversations"
+func ghosttyRecreateTabRemedy(project, session string) string {
+	return "let surviving seats finish their turns, close this team's tab, then run " + relaunchCommand(project, session, LauncherGhostty) + " from a separate terminal to recreate the fleet with saved conversations"
+}
+
+func ghosttyMissingTabRemedy(project, session string) string {
+	return "close this team's terminals by hand, then run " + relaunchCommand(project, session, LauncherGhostty)
+}
+
+func ghosttyOrphanRemedy(journal LaunchJournal, root string) string {
+	target := "the untitled team tab created by the interrupted launch"
+	if saved := cmp.Or(journal.Binding, journal.CandidateBinding); saved != nil {
+		if windowID, _, _ := parseGhosttyWindowResource(*saved); windowID != "" {
+			target = "the untitled team tab in Ghostty window " + windowID
+		}
+	}
+	return "close " + target + ", then run amq cleanup --launch-journal --root " + shellQuote(root)
 }
 
 func noSavedConversationRemedy(handles []string, project, session, launcher string) string {
 	joined := strings.Join(handles, ", ")
 	command := relaunchCommand(project, session, launcher) + " --allow-fresh-fallback"
-	return "seat(s) " + joined + " have no saved conversation to resume; if this session's window is open, let the other seats finish their turns and close it; then run " + command + " from a separate terminal: saved seats resume and " + joined + " start a new conversation"
+	container := "this session's window"
+	if launcher == LauncherGhostty {
+		container = "this team's tab"
+	}
+	return "seat(s) " + joined + " have no saved conversation to resume; if " + container + " is open, let the other seats finish their turns and close it; then run " + command + " from a separate terminal: saved seats resume and " + joined + " start a new conversation"
 }
 
 func setNoSavedConversationResultRemedy(result *ReconcileResult, project, session, launcher string, recoverExited bool) {
@@ -906,19 +974,49 @@ func (b *GhosttyBackend) listWindowIDs(ctx context.Context) ([]string, error) {
 	return splitGhosttyIDs(raw), nil
 }
 
-func (b *GhosttyBackend) windowTerminals(ctx context.Context, windowID string) ([]string, error) {
+func (b *GhosttyBackend) bindingTerminals(ctx context.Context, binding BindingRecord) ([]string, error) {
+	windowID, _, err := parseGhosttyWindowResource(binding)
+	if err != nil {
+		return nil, err
+	}
+	tabID, err := ghosttyTabResource(binding)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := b.tabTerminals(ctx, windowID, tabID)
+	if !errors.Is(err, errGhosttyTabMissing) {
+		return ids, err
+	}
+	live, liveErr := b.countLiveTerminals(ctx, ghosttyBoundTerminals(binding))
+	if liveErr != nil {
+		return nil, liveErr
+	}
+	if live == 0 {
+		return nil, errGhosttyTabAbsent
+	}
+	return nil, fmt.Errorf("%d %w", live, errGhosttyTabUnknown)
+}
+
+func (b *GhosttyBackend) tabTerminals(ctx context.Context, windowID, tabID string) ([]string, error) {
 	if running, err := b.ghosttyRunning(ctx); err != nil || !running {
 		return nil, err
 	}
-	raw, err := b.run(ctx, "window-terminals", windowID)
+	raw, err := b.run(ctx, "tab-terminals", windowID, tabID)
 	if err != nil {
-		return nil, fmt.Errorf("list ghostty window terminals: %w", err)
+		return nil, fmt.Errorf("list ghostty tab terminals: %w", err)
 	}
+	if strings.TrimSpace(raw) == ghosttyTabMissingAnswer {
+		return nil, errGhosttyTabMissing
+	}
+	return normalizeGhosttyTerminalIDs(raw, "tab")
+}
+
+func normalizeGhosttyTerminalIDs(raw, container string) ([]string, error) {
 	ids := splitGhosttyIDs(raw)
 	for i, id := range ids {
 		normalized, err := normalizeGhosttyUUID(id)
 		if err != nil {
-			return nil, fmt.Errorf("ghostty window terminal: %w", err)
+			return nil, fmt.Errorf("ghostty %s terminal: %w", container, err)
 		}
 		ids[i] = normalized
 	}
@@ -1005,16 +1103,24 @@ func ghosttyScript(op string) (string, error) {
 	switch op {
 	case "launch":
 		return `tell application "Ghostty" to launch`, nil
-	case "new-window":
+	case "new-tab":
 		return `
 on run argv
 	set cwd to item 1 of argv
 	tell application "Ghostty"
 		set cfg to new surface configuration
 		set initial working directory of cfg to cwd
-		set win to new window with configuration cfg
-		set term to terminal 1 of selected tab of win
-		return (id of win) & "|" & (id of selected tab of win) & "|" & (id of term)
+		if (count of windows) is 0 then
+			set win to new window with configuration cfg
+			set newTab to selected tab of win
+			set surface to "window"
+		else
+			set win to front window
+			set newTab to new tab in win with configuration cfg
+			set surface to "tab"
+		end if
+		set term to terminal 1 of newTab
+		return (id of win) & "|" & (id of newTab) & "|" & (id of term) & "|" & surface
 	end tell
 end run
 `, nil
@@ -1091,15 +1197,18 @@ tell application "Ghostty"
 	return ids as text
 end tell
 `, nil
-	case "window-terminals":
+	case "tab-terminals":
 		return `
 on run argv
 	set winID to item 1 of argv
+	set tabID to item 2 of argv
 	tell application "Ghostty"
 		set wins to windows whose id is winID
 		if (count of wins) is 0 then return ""
+		set found to tabs of (item 1 of wins) whose id is tabID
+		if (count of found) is 0 then return "tab-missing"
 		set ids to {}
-		repeat with t in terminals of (item 1 of wins)
+		repeat with t in terminals of (item 1 of found)
 			set end of ids to id of t
 		end repeat
 		set AppleScript's text item delimiters to ","
@@ -1182,40 +1291,37 @@ on run argv
 	end tell
 end run
 `, nil
-	case "close-window":
-		return `
-on run argv
-	set winID to item 1 of argv
-	tell application "Ghostty"
-		set wins to windows whose id is winID
-		if (count of wins) is 0 then error "ghostty window is absent"
-		close window (item 1 of wins)
-	end tell
-end run
-`, nil
 	default:
 		return "", fmt.Errorf("unknown ghostty op %q", op)
 	}
 }
 
-func parseGhosttyCreatedWindow(raw string) (string, string, string, error) {
+func parseGhosttyCreatedWindow(raw string) (string, string, string, bool, error) {
 	parts := strings.Split(strings.TrimSpace(raw), "|")
-	if len(parts) != 3 {
-		return "", "", "", fmt.Errorf("ghostty new-window returned invalid identities %q", strings.TrimSpace(raw))
+	if len(parts) != 4 {
+		return "", "", "", false, fmt.Errorf("ghostty create returned invalid identities %q", strings.TrimSpace(raw))
 	}
 	windowID, err := parseGhosttyOpaqueID(parts[0])
 	if err != nil {
-		return "", "", "", fmt.Errorf("ghostty window id: %w", err)
+		return "", "", "", false, fmt.Errorf("ghostty window id: %w", err)
 	}
 	tabID, err := parseGhosttyOpaqueID(parts[1])
 	if err != nil {
-		return "", "", "", fmt.Errorf("ghostty tab id: %w", err)
+		return "", "", "", false, fmt.Errorf("ghostty tab id: %w", err)
 	}
 	terminalID, err := parseGhosttyTerminalID(parts[2])
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", false, err
 	}
-	return windowID, tabID, terminalID, nil
+	var newWindow bool
+	switch parts[3] {
+	case "window":
+		newWindow = true
+	case "tab":
+	default:
+		return "", "", "", false, fmt.Errorf("ghostty create returned invalid surface %q", parts[3])
+	}
+	return windowID, tabID, terminalID, newWindow, nil
 }
 
 func parseGhosttyTerminalID(raw string) (string, error) {
@@ -1255,6 +1361,25 @@ func ghosttyBindingResources(windowID, tabID, nonce string, plan Plan, terminalI
 		}
 	}
 	return resources
+}
+
+func ghosttyTabResource(binding BindingRecord) (string, error) {
+	tabID := ""
+	for _, resource := range binding.Resources.Resources {
+		raw, ok := strings.CutPrefix(resource.OpaqueID, ghosttyTabPrefix)
+		if !ok || resource.Agent != "" {
+			continue
+		}
+		id, err := parseGhosttyOpaqueID(raw)
+		if err != nil || tabID != "" {
+			return "", fmt.Errorf("binding has no valid unique ghostty tab identity")
+		}
+		tabID = id
+	}
+	if tabID == "" {
+		return "", fmt.Errorf("binding has no valid unique ghostty tab identity")
+	}
+	return tabID, nil
 }
 
 func parseGhosttyWindowResource(binding BindingRecord) (string, string, error) {
@@ -1329,15 +1454,8 @@ func ghosttyJournalTab(journal LaunchJournal) string {
 	if binding == nil {
 		return ""
 	}
-	for _, resource := range binding.Resources.Resources {
-		id, ok := strings.CutPrefix(resource.OpaqueID, ghosttyTabPrefix)
-		if ok && resource.Agent == "" {
-			if parsed, err := parseGhosttyOpaqueID(id); err == nil {
-				return parsed
-			}
-		}
-	}
-	return ""
+	tabID, _ := ghosttyTabResource(*binding)
+	return tabID
 }
 
 var ghosttyVersionPattern = regexp.MustCompile(`(\d+)\.(\d+)(?:\.(\d+))?`)
@@ -1384,39 +1502,58 @@ func sameStringSet(left, right []string) bool {
 	return true
 }
 
-func (b *GhosttyBackend) rememberGeneration(nonce, windowID string) {
+func (b *GhosttyBackend) rememberGeneration(binding BindingRecord) {
+	tabID, _ := ghosttyTabResource(binding)
+	windowID, _, _ := parseGhosttyWindowResource(binding)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.generations == nil {
-		b.generations = make(map[string]string)
+		b.generations = make(map[string]ghosttyGeneration)
 	}
-	b.generations[nonce] = windowID
+	b.generations[binding.LaunchNonce] = ghosttyGeneration{
+		windowID: windowID, tabID: tabID, terminals: slices.Clone(ghosttyBoundTerminals(binding)),
+	}
 }
 
 func (b *GhosttyBackend) forgetGeneration(nonce, windowID string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.generations[nonce] == windowID {
+	if b.generations[nonce].windowID == windowID {
 		delete(b.generations, nonce)
 	}
 }
 
 func (b *GhosttyBackend) generationWindow(ctx context.Context, nonce string) (string, error) {
 	b.mu.Lock()
-	windowID := b.generations[nonce]
+	saved := b.generations[nonce]
 	b.mu.Unlock()
-	if windowID == "" {
+	if saved.windowID == "" {
 		return "", nil
 	}
 	listed, err := b.listWindowIDs(ctx)
 	if err != nil {
 		return "", err
 	}
-	if slices.Contains(listed, windowID) {
-		return windowID, nil
+	if !slices.Contains(listed, saved.windowID) {
+		b.forgetGeneration(nonce, saved.windowID)
+		return "", nil
 	}
-	b.forgetGeneration(nonce, windowID)
-	return "", nil
+	if saved.tabID != "" {
+		_, tabErr := b.tabTerminals(ctx, saved.windowID, saved.tabID)
+		if errors.Is(tabErr, errGhosttyTabMissing) {
+			live, liveErr := b.countLiveTerminals(ctx, saved.terminals)
+			if liveErr != nil {
+				return "", liveErr
+			}
+			if live == 0 {
+				b.forgetGeneration(nonce, saved.windowID)
+				return "", nil
+			}
+		} else if tabErr != nil {
+			return "", tabErr
+		}
+	}
+	return saved.windowID, nil
 }
 
 // ghosttyProcessOps run GhosttyProcessScript, which finds Ghostty by its bundle id

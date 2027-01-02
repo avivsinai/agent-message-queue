@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -18,6 +19,7 @@ func writeSeatAddFakeGhostty(t *testing.T, binDir string) string {
 	terminals := filepath.Join(binDir, "terminals")
 	pids := filepath.Join(binDir, "process-groups")
 	dispatchLog := filepath.Join(binDir, "dispatch.log")
+	newTabLog := filepath.Join(binDir, "new-tab.log")
 	script := fmt.Sprintf(`#!/bin/sh
 last=""
 for arg in "$@"; do last="$arg"; done
@@ -30,9 +32,10 @@ case "$*" in
   *"repeat with t in terminals"*) cat %s 2>/dev/null || true; exit 0 ;;
   *"return count of (terminals whose id"*) grep -i -c "$last" %s 2>/dev/null || printf '0\n'; exit 0 ;;
   *"return tty of item 1 of matches"*) printf '/dev/ttys005\n'; exit 0 ;;
-  *"set win to new window"*)
+  *"set newTab to new tab in win with configuration cfg"*)
+    printf 'new-tab\n' >> %s
     printf 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA' > %s
-    printf 'window|tab|AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA\n'; exit 0 ;;
+    printf 'window|tab|AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA|tab\n'; exit 0 ;;
   *"set newTerm to split"*)
     count=$(awk -F, '{print NF}' %s)
     case "$count" in
@@ -49,7 +52,7 @@ case "$*" in
   *'send key "enter"'*|*"equalize_splits"*|*"name override"*|*"focus (item 1 of matches)"*) printf 'ok\n'; exit 0 ;;
   *) printf 'unknown fake ghostty call: %%s\n' "$*" >&2; exit 1 ;;
 esac
-`, shellQuoteArg(terminals), shellQuoteArg(terminals), shellQuoteArg(terminals), shellQuoteArg(terminals), shellQuoteArg(terminals), shellQuoteArg(dispatchLog), shellQuoteArg(pids))
+`, shellQuoteArg(terminals), shellQuoteArg(terminals), shellQuoteArg(newTabLog), shellQuoteArg(terminals), shellQuoteArg(terminals), shellQuoteArg(terminals), shellQuoteArg(dispatchLog), shellQuoteArg(pids))
 	path := filepath.Join(binDir, "osascript")
 	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -155,6 +158,13 @@ wait "$child"
 	var launched launch.ReconcileResult
 	if err := json.Unmarshal(first, &launched); err != nil || launched.AggregateCode != 0 || launched.Backend != launch.LauncherGhostty {
 		t.Fatalf("initial launch = %s, decode=%v", first, err)
+	}
+	newTabCalls, err := os.ReadFile(filepath.Join(binDir, "new-tab.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(newTabCalls), "new-tab\n"); got != 1 {
+		t.Fatalf("new tab calls = %d, want 1; log=%q", got, newTabCalls)
 	}
 	identity, err := fsq.SnapshotDeliveryRoot(sessionRoot)
 	if err != nil {
