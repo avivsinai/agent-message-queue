@@ -1150,6 +1150,9 @@ func TestDoctorReportsGrokPrompts(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// Review finding: the shared clock made a fresh agy marker look
+			// future-dated after slow rows. Take each row's clock at execution.
+			at := time.Now().Add(tc.at.Sub(now))
 			switch tc.spoil {
 			case "mode 0000":
 				if err := os.Chmod(path, 0); err != nil {
@@ -1180,12 +1183,12 @@ func TestDoctorReportsGrokPrompts(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "future":
-				future := tc.at.Add(time.Hour)
+				future := at.Add(time.Hour)
 				if err := os.Chtimes(path, future, future); err != nil {
 					t.Fatal(err)
 				}
 			}
-			d := agentDialogState(root, "worker", tc.relay.name, tc.at)
+			d := agentDialogState(root, "worker", tc.relay.name, at)
 			if d.State != tc.state || d.What != tc.what || d.Harness != tc.relay.name {
 				t.Fatalf("dialog = %+v, want %s with what %q and harness %s", d, tc.state, tc.what, tc.relay.name)
 			}
