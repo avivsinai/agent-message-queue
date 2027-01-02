@@ -1,7 +1,9 @@
 package board
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -17,13 +19,14 @@ const (
 // ModelGateResult is the deterministic scheduler decision. Model, Miss and
 // Count select the first highest qualifying row for the tuner skill.
 type ModelGateResult struct {
-	Gate   string `json:"gate"`
-	Due    bool   `json:"due"`
-	Reason string `json:"reason,omitempty"`
-	Model  string `json:"model,omitempty"`
-	Team   string `json:"team,omitempty"`
-	Miss   string `json:"miss,omitempty"`
-	Count  int    `json:"count,omitempty"`
+	Gate    string          `json:"gate"`
+	Due     bool            `json:"due"`
+	Reason  string          `json:"reason,omitempty"`
+	Model   string          `json:"model,omitempty"`
+	Team    string          `json:"team,omitempty"`
+	Miss    string          `json:"miss,omitempty"`
+	Count   int             `json:"count,omitempty"`
+	KeepBar *QualityKeepBar `json:"keep_bar,omitempty"`
 }
 
 // AttachQualityChange adds the open template change to the shared report.
@@ -38,6 +41,7 @@ func (s Snapshot) AttachQualityChange(report *ModelsReport, now time.Time) error
 	}
 	if !now.After(change.Started) {
 		evaluation := change.Evaluate(QualityChangeMetrics{}, now)
+		s.completeQualityVerdict(&evaluation)
 		report.QualityChange = &evaluation
 		return nil
 	}
@@ -61,8 +65,126 @@ func (s Snapshot) AttachQualityChange(report *ModelsReport, now time.Time) error
 	evaluation := change.Evaluate(metrics, now)
 	baselineMetrics := qualityChangeHistoryMetrics(baselineHistory, ModelsWindow{Since: change.BaselineSince, Until: change.BaselineUntil, Covered: baselineHistory.Report.Window.Covered}, *change)
 	evaluation.Baseline = qualityMeasurement(change.BaselineSince, change.BaselineUntil, baselineMetrics, now, false)
+	evaluation.baselineSet = true
+	s.completeQualityVerdict(&evaluation)
 	report.QualityChange = &evaluation
 	return nil
+}
+
+func (s Snapshot) completeQualityVerdict(evaluation *QualityChangeEvaluation) {
+	change := evaluation.Change
+	if change.KeepBar == nil {
+		evaluation.applyQualityVerdict()
+		return
+	}
+	original, proposalCreated, ok := s.qualityProposalKeepBar(change)
+	switch {
+	case !ok && s.Pruned(change.ProposalID):
+		evaluation.proposalPruned = true
+	case !ok:
+		evaluation.BarChangeCause = "proposal mismatch"
+	case !s.qualityProposalApproved(change):
+		evaluation.BarChangeCause = "answer"
+	case original != *change.KeepBar || s.earlierQualityChange(change):
+		evaluation.BarChangeCause = "proposal mismatch"
+	case !change.Started.After(proposalCreated) || change.Started.After(change.created) ||
+		change.created.After(change.Started.Add(qualityChangeOpenSkew)):
+		evaluation.BarChangeCause = "window"
+	}
+	evaluation.applyQualityVerdict()
+}
+
+func (s Snapshot) qualityProposalKeepBar(change QualityChange) (QualityKeepBar, time.Time, bool) {
+	for _, message := range s.Messages {
+		if message.ID != change.ProposalID || message.Kind != "question" || !slices.Contains(message.Labels, qualityProposalLabel) {
+			continue
+		}
+		raw, err := json.Marshal(message.Context)
+		if err != nil {
+			return QualityKeepBar{}, time.Time{}, false
+		}
+		var wire struct {
+			Event   string          `json:"event"`
+			Model   string          `json:"model"`
+			Miss    string          `json:"miss"`
+			KeepBar *QualityKeepBar `json:"keep_bar"`
+		}
+		created, createdErr := time.Parse(time.RFC3339Nano, message.Created)
+		if json.Unmarshal(raw, &wire) != nil || createdErr != nil {
+			return QualityKeepBar{}, time.Time{}, false
+		}
+		model, miss := wire.Model, wire.Miss
+		if model == "" && miss == "" {
+			identity, _ := qualityProposalIdentity(message.Subject)
+			model, miss = identity.model, identity.miss
+		}
+		if wire.Event != "quality-proposal" || !validQualityKeepBar(wire.KeepBar) || !sameQualityModel(model, change.Model) || miss != change.Miss {
+			return QualityKeepBar{}, time.Time{}, false
+		}
+		return *wire.KeepBar, created, true
+	}
+	return QualityKeepBar{}, time.Time{}, false
+}
+
+func (s Snapshot) qualityProposalApproved(change QualityChange) bool {
+	for _, message := range s.Messages {
+		if message.Kind != "answer" || message.From != "user" || !slices.Contains(message.Refs, change.ProposalID) ||
+			strings.TrimSpace(s.messageEnvelope(message.Key).Body) != "Apply edit" {
+			continue
+		}
+		created, err := time.Parse(time.RFC3339Nano, message.Created)
+		if err == nil && created.Before(change.Started) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s Snapshot) earlierQualityChange(change QualityChange) bool {
+	for _, message := range s.Messages {
+		if message.ID == change.MessageID || message.Kind != "todo" || !slices.Contains(message.Labels, "quality-change") ||
+			stringValue(message.Context["proposal_id"]) != change.ProposalID {
+			continue
+		}
+		created, err := time.Parse(time.RFC3339Nano, message.Created)
+		if err != nil || created.Before(change.created) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s Snapshot) qualityKeepBar(report ModelsReport, model, miss string) (QualityKeepBar, error) {
+	bar := QualityKeepBar{HistoryWeeks: 4, SwingMultiplier: 2}
+	change := QualityChange{Model: model, Miss: miss}
+	if report.Window.Since.IsZero() || report.Window.Until.IsZero() || report.Window.Since.After(report.Window.Until.Add(-qualityChangeReviewGrace)) {
+		return bar, nil
+	}
+	// The swing is the mean absolute change between consecutive complete
+	// weekly miss rates. Four complete weeks give three changes; fewer weeks
+	// leave history insufficient. The running report never supplies a week.
+	rates := make([]float64, 0, bar.HistoryWeeks)
+	for previous := bar.HistoryWeeks - 1; previous >= 0; previous-- {
+		until := report.Window.Since.Add(-time.Duration(previous) * modelReportWindow)
+		since := until.Add(-modelReportWindow)
+		history, err := s.ModelHistory(since, report.Window.Until)
+		if err != nil {
+			return bar, err
+		}
+		metrics := qualityChangeHistoryMetrics(history, ModelsWindow{Since: since, Until: until, Covered: history.Report.Window.Covered}, change)
+		measurement := qualityMeasurement(since, until, metrics, report.Window.Until, false)
+		if !measurement.Verified || measurement.Rate == nil {
+			return bar, nil
+		}
+		rates = append(rates, *measurement.Rate)
+	}
+	for i := 1; i < len(rates); i++ {
+		bar.WeeklySwing += math.Abs(rates[i] - rates[i-1])
+	}
+	bar.WeeklySwing /= float64(len(rates) - 1)
+	bar.RequiredReduction = bar.SwingMultiplier * bar.WeeklySwing
+	bar.HistorySufficient = true
+	return bar, nil
 }
 
 // qualityChangeHistoryMetrics selects only settled tasks (pass or takeover).
@@ -147,9 +269,17 @@ func (s Snapshot) ModelGate(report ModelsReport, gate string, now time.Time) (Mo
 	}
 
 	unchanged := s.recentUnchangedProposals(now)
-	return GateTuner(ModelHistory{Report: report}, false, func(model, miss string) bool {
+	result = GateTuner(ModelHistory{Report: report}, false, func(model, miss string) bool {
 		return unchanged[qualityProposalKey{model: model, miss: miss}]
-	}), nil
+	})
+	if result.Due {
+		bar, err := s.qualityKeepBar(report, result.Model, result.Miss)
+		if err != nil {
+			return result, err
+		}
+		result.KeepBar = &bar
+	}
+	return result, nil
 }
 
 func (s Snapshot) hasOpenQualityProposal() bool {
