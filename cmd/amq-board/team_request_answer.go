@@ -83,7 +83,7 @@ func submitTeamRequestAnswer(ctx context.Context, store board.Store, env board.E
 			result.Reason = reason
 			return result
 		}
-		result = runTeamMission(ctx, store, env, record, q, plan, teamCreateOperations{startup: startup})
+		result = runTeamMission(ctx, store, env, record, q, plan, teamCreateOperations{approvedResume: true, startup: startup})
 		return finishTeamRequestResult(ctx, store, env, q, result)
 	}
 	cfg, warnings := loadConfig(env.Dir)
@@ -130,7 +130,7 @@ func submitTeamRequestAnswer(ctx context.Context, store board.Store, env board.E
 		prepared, _, err := prepare(ctx, request)
 		return prepared, err
 	}
-	operations := teamCreateOperations{prepare: prepareOne, prepareDetailed: prepare, apply: apply, startup: startup,
+	operations := teamCreateOperations{prepare: prepareOne, prepareDetailed: prepare, apply: apply, approvedResume: true, startup: startup,
 		expectedTrust: &fresh.Expected, repository: fresh.repository, confirmedTrust: fresh.trustConfirmation && record.TeamRequest.TrustRequired,
 		afterLaunchCommit: fresh.afterCommit, afterUndo: fresh.afterUndo}
 	creationAnswer := q

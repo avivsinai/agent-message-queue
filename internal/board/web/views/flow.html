@@ -11,8 +11,8 @@
   {{if .NoCardFirst}}{{template "work-nocard" .}}{{end}}
   {{if .BlockedCount}}<section id="work-blocked" aria-labelledby="work-blocked-h">
     <h2 class="work-head" id="work-blocked-h"><i class="work-mark is-work-blocked" aria-hidden="true"></i>Blocked<span class="work-count">{{.BlockedCount}}</span></h2>
-    <div class="work-list">{{range .Blocked}}<article class="work-brow"><div><h3>{{.Headline}}</h3>{{with .Ref}}<p class="work-ref">{{.}}</p>{{end}}{{template "work-who" .}}{{with .Time}}<p>{{.}}</p>{{end}}</div>
-      {{if .Label}}<p class="work-cause"><b{{if .ForYou}} class="work-stop"{{end}}>{{.Label}}</b>{{with .Text}} {{.}}{{end}}{{if .Answer}} <a href="#inbox">Answer in Inbox</a>{{end}}</p>{{end}}</article>{{end}}
+    <div class="work-list">{{range .Blocked}}<article class="work-brow"{{with .Anchor}} id="{{.}}"{{end}}><div><h3>{{.Headline}}</h3>{{template "work-reference" .}}{{template "work-who" .}}{{with .Time}}<p>{{.}}</p>{{end}}{{template "work-wait" .}}{{template "work-next" .}}</div>
+      {{if .Label}}{{$causeHref := .CauseHref}}{{$causeLink := .CauseLink}}{{$causeSuffix := .CauseSuffix}}<p class="work-cause"><b{{if .ForYou}} class="work-stop"{{end}}>{{.Label}}</b>{{with .Text}}{{if $causeHref}} <a href="{{$causeHref}}">{{$causeLink}}</a>{{$causeSuffix}}{{else}} {{.}}{{end}}{{end}}</p>{{end}}</article>{{end}}
       {{with .BlockedOmit}}<p class="work-foot">{{.}}</p>{{end}}</div>
   </section>{{end}}
   <div class="work-cols">{{range .Columns}}
@@ -58,6 +58,10 @@
     <div class="work-list">{{range .NoCard}}<div class="work-nrow">{{template "work-who" .}}{{with .Request}}<p class="work-req">{{.}}</p>{{end}}{{with .Time}}<p class="work-age">{{.}}</p>{{end}}</div>{{end}}</div>
     {{with .NoCardNote}}<p class="work-note">{{.}}</p>{{end}}
   </section>{{end}}{{end}}
-{{define "work-card"}}<article class="work-card"><h3>{{.Headline}}</h3>{{with .Ref}}<p class="work-ref">{{.}}</p>{{end}}{{template "work-who" .}}{{if .You}}<p class="work-you">Waits for you{{if .Inbox}} · <a href="#inbox">Answer in Inbox</a>{{end}}</p>{{end}}{{with .Time}}<p class="work-time">{{.}}</p>{{end}}{{if or .Review .Pulls}}<div class="work-review">{{with .Review}}<p>{{.}}</p>{{end}}{{range .Pulls}}<p>{{.}}</p>{{end}}</div>{{end}}</article>{{end}}
-{{define "work-who"}}{{if .Agent}}<p class="work-who">{{if .Dot}}<i class="work-dot is-{{.Dot}}{{if .Stopped}} is-stopped{{end}}" aria-hidden="true"></i>{{end}}<span><b>{{.Agent}}</b>{{with .State}} · <span{{if $.Stopped}} class="work-stop"{{end}}>{{.}}</span>{{end}}</span></p>{{end}}{{end}}
+{{define "work-card"}}<article class="work-card"{{with .Anchor}} id="{{.}}"{{end}}><h3>{{.Headline}}</h3>{{with .Ref}}<p class="work-ref">{{.}}</p>{{end}}<div class="work-card-who-row">{{template "work-who" .}}{{template "work-details" .}}</div>{{if .You}}<p class="work-you">Waits for you</p>{{end}}{{template "work-wait" .}}{{with .Time}}<p class="work-time">{{.}}</p>{{end}}{{if or .Review .Pulls}}<div class="work-review">{{with .Review}}<p>{{.}}</p>{{end}}{{range .Pulls}}<p>{{.}}</p>{{end}}</div>{{end}}{{template "work-next" .}}</article>{{end}}
+{{define "work-wait"}}{{with .Wait.Consequence}}<p class="work-wait-consequence">If you wait: {{.}}</p>{{end}}{{with .Wait.Age}}<p class="work-wait-age">{{.}}</p>{{end}}{{end}}
+{{define "work-next"}}{{if or .Next .Destination.Href}}<div class="work-card-meta">{{with .Next}}<p class="work-next">{{.}}</p>{{end}}{{with .Destination.Href}}<p class="work-card-destination"><a class="work-card-action" href="{{.}}"{{if $.Destination.External}} target="_blank" rel="noopener noreferrer"{{end}}>{{$.Destination.Label}}</a></p>{{end}}</div>{{end}}{{end}}
+{{define "work-reference"}}{{if or .Ref .Details}}<div class="work-card-reference">{{with .Ref}}<p class="work-ref">{{.}}</p>{{end}}{{template "work-details" .}}</div>{{end}}{{end}}
+{{define "work-details"}}{{with .Details}}<details class="item-details work-card-details"><summary>Details</summary>{{range .}}<p>{{.}}</p>{{end}}</details>{{end}}{{end}}
+{{define "work-who"}}{{if .Agent}}<p class="work-who">{{if .Dot}}<i class="work-dot is-{{.Dot}}{{if .Stopped}} is-stopped{{end}}" aria-hidden="true"></i>{{end}}<span><b>{{if .AgentHref}}<a class="work-agent-link" href="{{.AgentHref}}">{{.Agent}}</a>{{else}}{{.Agent}}{{end}}</b>{{with .State}} · <span{{if $.Stopped}} class="work-stop"{{end}}>{{.}}</span>{{end}}</span></p>{{end}}{{end}}
 {{define "work-shipped"}}<div class="work-ship"><h3>{{.Headline}}</h3>{{if or .Agent .Time}}<p>{{.Agent}}{{if and .Agent .Time}} · {{end}}{{with .Time}}<time datetime="{{$.Since}}">{{.}}</time>{{end}}</p>{{end}}</div>{{end}}

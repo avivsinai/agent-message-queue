@@ -658,6 +658,16 @@ func writeFlow(b *strings.Builder, m Model, now time.Time) {
 	}
 	fmt.Fprintf(b, "  %s\n", flowLegend)
 	cards := m.FlowCards()
+	projection := buildWorkPageWithPlan(m, true, planView)
+	projected := map[string]workCard{}
+	for _, column := range projection.Columns {
+		for _, card := range column.Cards {
+			projected[card.cardID] = card
+		}
+	}
+	for _, card := range projection.Blocked {
+		projected[card.cardID] = card.workCard
+	}
 	for _, v := range m.Flow {
 		fmt.Fprintf(b, "  %s (%d)\n", v.Title, len(v.CardIDs)+v.Omitted)
 		for _, id := range v.CardIDs {
@@ -672,9 +682,33 @@ func writeFlow(b *strings.Builder, m Model, now time.Time) {
 			if c.Summary != "" {
 				fmt.Fprintf(b, "      %s\n", cardSentence(c))
 			}
+			if c.Stage == StageReady || c.Stage == StageInProgress || c.Stage == StageInReview || c.Stage == StageBlocked {
+				if card, ok := projected[c.ID]; ok {
+					writeWorkNextText(b, card)
+				}
+			}
 		}
 		if v.Omitted > 0 {
 			fmt.Fprintf(b, "    +%s · see --json\n", pluralize(v.Omitted, "older shipped card"))
+		}
+	}
+}
+
+func writeWorkNextText(b *strings.Builder, card workCard) {
+	if card.Next != "" {
+		fmt.Fprintf(b, "      %s\n", card.Next)
+	}
+	if card.Wait.Consequence != "" {
+		fmt.Fprintf(b, "      If you wait: %s\n", card.Wait.Consequence)
+	}
+	if card.Wait.Age != "" {
+		fmt.Fprintf(b, "      %s\n", card.Wait.Age)
+	}
+	if card.Destination.Href != "" {
+		if card.Destination.External {
+			fmt.Fprintf(b, "      %s: %s\n", card.Destination.Label, card.Destination.Href)
+		} else {
+			fmt.Fprintf(b, "      %s\n", card.Destination.Label)
 		}
 	}
 }
