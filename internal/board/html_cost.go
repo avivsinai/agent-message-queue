@@ -672,6 +672,9 @@ func pageUnknownLimit(reason, harness string) string {
 	}
 	switch {
 	case strings.Contains(reason, "status line relay off"):
+		if harness == usage.Claude {
+			return claudeNoWindowNumbers
+		}
 		return name + " does not send its plan use to the board yet."
 	case strings.Contains(reason, "records no plan limits"):
 		return name + " does not report plan limits."
@@ -684,6 +687,9 @@ func pageUnknownLimit(reason, harness string) string {
 	case strings.HasPrefix(reason, "spend cap not reported"):
 		return "Spend cap not reported."
 	case strings.Contains(reason, "windows not reported"):
+		if harness == usage.Claude {
+			return claudeNoWindowNumbers
+		}
 		return name + " did not report its 5 h and weekly limits."
 	}
 	return name + " has not reported its plan limits yet."

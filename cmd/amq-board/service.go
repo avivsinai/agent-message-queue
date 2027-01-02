@@ -317,6 +317,23 @@ func servicePreflightEnv(dir, path string) (board.Env, error) {
 	return board.Env{}, fmt.Errorf("amq is missing from the service PATH %s; install amq in a directory on that PATH", path)
 }
 
+func missingSessionConfigRemedy(root, observer string, recipients []string) string {
+	if _, err := os.Lstat(filepath.Join(root, "meta", "config.json")); !errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	handles := append([]string{observer}, recipients...)
+	seen := make(map[string]bool, len(handles))
+	requested := handles[:0]
+	for _, handle := range handles {
+		if handle != "" && !seen[handle] {
+			seen[handle] = true
+			requested = append(requested, handle)
+		}
+	}
+	quotedRoot := "'" + strings.ReplaceAll(root, "'", `'\''`) + "'"
+	return "initialize the existing session root with: amq init --root " + quotedRoot + " --agents " + strings.Join(requested, ",")
+}
+
 func runServiceInstall(session string, recipients []string, observer string, serveChoice *bool, asJSON bool, metricsOut string, network serveNetwork) int {
 	withServe := serveChoice != nil && *serveChoice
 	notify := strings.Join(recipients, ",")
@@ -376,7 +393,11 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 			err = board.ValidateNotifyRoster(route.Session, observer, recipients, roster)
 		}
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "amq-board: %v; choose distinct handles registered in this session, or select their session with --session\n", err)
+			if remedy := missingSessionConfigRemedy(route.Root, observer, recipients); remedy != "" {
+				fmt.Fprintf(os.Stderr, "amq-board: %v; %s\n", err, remedy)
+			} else {
+				fmt.Fprintf(os.Stderr, "amq-board: %v; choose distinct handles registered in this session, or select their session with --session\n", err)
+			}
 			return exitActionRequired
 		}
 	}

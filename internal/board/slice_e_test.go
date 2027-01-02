@@ -67,7 +67,7 @@ func TestClaudeStatuslineFaceShowsRemaining(t *testing.T) {
 	writeUsage(&text, Model{GeneratedAt: now, Usage: view})
 	page = buildCostPage(view, now)
 	// The text face keeps its words; the page says it in plain words.
-	phrase, pagePhrase := "No pre-limit quota reading (terminal status line not wired; use AMQ claude-print or pipe Claude rate_limit_event lines to amq-board statusline)", "Claude does not send its plan use to the board yet."
+	phrase, pagePhrase := claudeNoWindowNumbers, claudeNoWindowNumbers
 	if !strings.Contains(text.String(), phrase) || len(page.Limits) != 1 || page.Limits[0].Lines[0].Text != pagePhrase {
 		t.Fatalf("missing no-reading phrase; text %q html %+v", text.String(), page.Limits)
 	}
