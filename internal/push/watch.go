@@ -152,20 +152,22 @@ func (s *server) scan() (bool, error) {
 		}
 	}
 	problem := gaps(found)
-	followed := d.Followed
-	if problem == "" {
-		followed = map[string]bool{}
-		for _, follow := range found.FollowResults() {
-			id := follow.Record.ID
-			followed[id] = true
-			if !d.Followed[id] {
-				fresh[id] = true
-			}
+	previous := make([]thread.Follow, 0, len(d.Followed))
+	for id := range d.Followed {
+		previous = append(previous, thread.Follow{Record: thread.Entry{ID: id}})
+	}
+	followedResults := ownerask.RetainedFollowResults(found.Follows, previous, problem == "")
+	followed := make(map[string]bool, len(followedResults))
+	for _, follow := range followedResults {
+		id := follow.Record.ID
+		followed[id] = true
+		if !d.Followed[id] {
+			fresh[id] = true
 		}
 	}
 	var results []string
-	for _, follow := range found.FollowResults() {
-		if followed[follow.Record.ID] && follow.Result != nil {
+	for _, follow := range followedResults {
+		if follow.Result != nil {
 			results = append(results, follow.Result.From+" — "+follow.Result.Subject)
 		}
 	}

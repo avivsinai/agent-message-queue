@@ -19,16 +19,17 @@ import (
 const ownerRequestsSchema = "amq/owner-requests/v1"
 
 type ownerRequestsResult struct {
-	Schema     string            `json:"schema"`
-	Coverage   ownerCoverage     `json:"coverage"`
-	Open       int               `json:"open"`
-	Blocking   int               `json:"blocking"`
-	Older      int               `json:"older"`
-	Followed   int               `json:"followed"`
-	Requests   []ownerRequestRow `json:"requests"`
-	Follows    []thread.Follow   `json:"follows"`
-	closed     map[string]bool   // the ids of the requests a message closed
-	followDirs []string          // folders where a live follow can change
+	Schema       string            `json:"schema"`
+	Coverage     ownerCoverage     `json:"coverage"`
+	Open         int               `json:"open"`
+	Blocking     int               `json:"blocking"`
+	Older        int               `json:"older"`
+	Followed     int               `json:"followed"`
+	Requests     []ownerRequestRow `json:"requests"`
+	Follows      []thread.Follow   `json:"follows"`
+	closed       map[string]bool   // the ids of the requests a message closed
+	followDirs   []string          // folders where a live follow can change
+	followStates []thread.Follow   // all states, for the stateful watch
 }
 
 // ownerCoverage is complete only when every root and every file was read and
@@ -102,7 +103,7 @@ func runOwnerList(args []string) error {
 	if err != nil {
 		return err
 	}
-	result, err := ownerRequests(base, maxAge)
+	result, err := ownerRequests(base, maxAge, nil)
 	if err != nil {
 		return err
 	}
@@ -122,7 +123,7 @@ func ownerMaxAgeFlag(fs *flag.FlagSet) *string {
 func (row ownerRequestRow) countsBlocking() bool { return row.Blocking && !row.Older }
 
 // ownerRequests reads the base root and every session under base once.
-func ownerRequests(base string, maxAge time.Duration) (ownerRequestsResult, error) {
+func ownerRequests(base string, maxAge time.Duration, cache *ownerask.Cache) (ownerRequestsResult, error) {
 	roots, err := thread.ProjectRoots(base)
 	if err != nil {
 		return ownerRequestsResult{}, err
@@ -131,7 +132,7 @@ func ownerRequests(base string, maxAge time.Duration) (ownerRequestsResult, erro
 	if maxAge > 0 {
 		cutoff = time.Now().UTC().Add(-maxAge)
 	}
-	found := ownerask.Open(roots, cutoff, nil)
+	found := ownerask.Open(roots, cutoff, cache)
 	unread := unreadSessionFolders(base)
 	found = found.WithAdditionalSkipped(unread)
 	follows := found.FollowResults()
@@ -139,6 +140,7 @@ func ownerRequests(base string, maxAge time.Duration) (ownerRequestsResult, erro
 		Roots: len(roots) + len(unread), Read: found.Read, Complete: found.Complete(),
 		MaxAgeSeconds: int64(maxAge / time.Second), Skipped: found.Skipped, UnresolvedLineage: found.Unresolved, Ambiguous: found.Ambiguous,
 	}, Followed: len(follows), Follows: follows}
+	result.followStates = found.Follows
 	result.closed = map[string]bool{}
 	for _, ob := range found.Owner {
 		if ob.Closed {

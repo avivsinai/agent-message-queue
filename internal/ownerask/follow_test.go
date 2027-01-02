@@ -139,6 +139,30 @@ func TestOpenPromiseResultMustBeDirectReply(t *testing.T) {
 	}
 }
 
+// Exact-candidate review regression: uncertainty retains proved state, but
+// cannot invent a row or prevent a proved end.
+func TestRetainedFollowResults(t *testing.T) {
+	before := thread.Follow{Record: thread.Entry{ID: "follow"}, State: thread.FollowResult, Result: &thread.Entry{ID: "old"}}
+	for _, test := range []struct {
+		name     string
+		current  thread.Follow
+		complete bool
+		want     []thread.Follow
+	}{
+		{name: "uncertain keeps the old row", current: thread.Follow{Record: thread.Entry{ID: "follow"}, State: thread.FollowCannotTell}, complete: true, want: []thread.Follow{before}},
+		{name: "uncertain does not invent a row", current: thread.Follow{Record: thread.Entry{ID: "other"}, State: thread.FollowCannotTell}, complete: true, want: []thread.Follow{}},
+		{name: "proved end removes the old row", current: thread.Follow{Record: thread.Entry{ID: "follow"}, State: thread.FollowEnded}, complete: true, want: []thread.Follow{}},
+		{name: "incomplete keeps the old row", current: thread.Follow{Record: thread.Entry{ID: "follow"}, State: thread.FollowEnded}, want: []thread.Follow{before}},
+		{name: "new result replaces the old row", current: thread.Follow{Record: thread.Entry{ID: "follow"}, State: thread.FollowResult, Result: &thread.Entry{ID: "new"}}, complete: true, want: []thread.Follow{{Record: thread.Entry{ID: "follow"}, State: thread.FollowResult, Result: &thread.Entry{ID: "new"}}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := RetainedFollowResults([]thread.Follow{test.current}, []thread.Follow{before}, test.complete); !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("RetainedFollowResults() = %+v, want %+v", got, test.want)
+			}
+		})
+	}
+}
+
 func TestOpenWithoutFollowDoesNotCheckSettledReplies(t *testing.T) {
 	root := t.TempDir()
 	for _, agent := range []string{"builder", "user"} {

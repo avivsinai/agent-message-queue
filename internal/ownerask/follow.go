@@ -24,12 +24,31 @@ func (r Result) WithAdditionalSkipped(extra []thread.Skipped) Result {
 }
 
 // FollowResults returns the proved results that have not been ended. A
-// partial or conflicting follow is never a result.
+// partial or conflicting follow is never a new result.
 func (r Result) FollowResults() []thread.Follow {
-	follows := make([]thread.Follow, 0)
-	for _, follow := range r.Follows {
-		if follow.State == thread.FollowResult {
+	return RetainedFollowResults(r.Follows, nil, true)
+}
+
+// RetainedFollowResults adds newly proved results only to complete coverage.
+// An uncertain read keeps the previous row; a proved end or a complete scan
+// without that follow removes it. The caller owns the previous slice.
+func RetainedFollowResults(current, previous []thread.Follow, complete bool) []thread.Follow {
+	if !complete {
+		return slices.Clone(previous)
+	}
+	known := make(map[string]thread.Follow, len(previous))
+	for _, follow := range previous {
+		known[follow.Record.ID] = follow
+	}
+	follows := make([]thread.Follow, 0, len(current))
+	for _, follow := range current {
+		switch follow.State {
+		case thread.FollowResult:
 			follows = append(follows, follow)
+		case thread.FollowCannotTell:
+			if before, ok := known[follow.Record.ID]; ok {
+				follows = append(follows, before)
+			}
 		}
 	}
 	return follows

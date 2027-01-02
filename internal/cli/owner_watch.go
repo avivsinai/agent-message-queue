@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/dirwatch"
@@ -110,9 +111,10 @@ func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interva
 	// list computes the list with its folders already watched. It also
 	// reports whether the folders changed during the computation, for
 	// example for a new session: a change there may not be in this list.
+	cache := &ownerask.Cache{}
 	list := func() (ownerRequestsResult, bool, error) {
 		rewatch()
-		result, err := ownerRequests(base, maxAge)
+		result, err := ownerRequests(base, maxAge, cache)
 		followDirs = result.followDirs
 		return result, rewatch(), err
 	}
@@ -183,6 +185,8 @@ func ownerWatch(ctx context.Context, out io.Writer, base string, maxAge, interva
 				complete = false
 			} else {
 				failing, complete = false, next.Coverage.Complete
+				next.Follows = ownerask.RetainedFollowResults(next.followStates, follows, complete)
+				next.Followed = len(next.Follows)
 				lines, rows, follows = ownerWatchDiff(rows, follows, next)
 			}
 		}
@@ -314,6 +318,8 @@ func ownerWatchDirs(base string, followDirs []string) []string {
 }
 
 // ownerFollowWatchDirs names where a live follow's result or end can appear.
+// Request results can be written by any recipient and received by the
+// requester, in the sessions that hold the request or its routed recipient.
 // The watch reuses the same owner scan as the request list.
 func ownerFollowWatchDirs(found ownerask.Result, roots []thread.ScanRoot) []string {
 	rootOf := map[string]string{}
@@ -321,21 +327,39 @@ func ownerFollowWatchDirs(found ownerask.Result, roots []thread.ScanRoot) []stri
 		rootOf[root.Session] = root.Root
 	}
 	dirs := []string{}
+	add := func(session, dir string) {
+		root := rootOf[session]
+		if root == "" {
+			return
+		}
+		for dir != root && !dirExists(dir) {
+			dir = filepath.Dir(dir)
+		}
+		dirs = append(dirs, dir)
+	}
 	for _, follow := range found.Follows {
 		if follow.State != thread.FollowFollowing && follow.State != thread.FollowCannotTell {
 			continue
 		}
 		writer := thread.FollowWriterSentMailbox(follow.Record)
-		if root := rootOf[writer.Session]; root != "" {
-			dirs = append(dirs, fsq.AgentOutboxSent(root, follow.Record.From))
-		}
+		add(writer.Session, fsq.AgentOutboxSent(rootOf[writer.Session], follow.Record.From))
 		for _, entry := range found.Entries {
 			if entry.ID != follow.Target {
 				continue
 			}
 			for _, occurrence := range entry.Occurrences {
-				if root := rootOf[occurrence.Session]; root != "" {
-					dirs = append(dirs, fsq.AgentInboxNew(root, thread.HumanHandle))
+				if entry.From != thread.HumanHandle {
+					add(occurrence.Session, fsq.AgentInboxNew(rootOf[occurrence.Session], entry.From))
+				}
+				for _, recipient := range entry.To {
+					handle, routedSession, routed := strings.Cut(recipient, "@")
+					session := occurrence.Session
+					if routed {
+						session = routedSession
+					}
+					if handle != "" && handle != thread.HumanHandle {
+						add(session, fsq.AgentOutboxSent(rootOf[session], handle))
+					}
 				}
 			}
 		}
