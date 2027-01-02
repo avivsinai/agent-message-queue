@@ -8,6 +8,14 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.352.0](https://github.com/avivsinai/agent-message-queue/compare/v0.351.0...v0.352.0) (2027-01-02)
+
+
+### Features
+
+* **owner:** add durable follow records ([#3408](https://github.com/avivsinai/agent-message-queue/issues/3408)) ([99c353e](https://github.com/avivsinai/agent-message-queue/commit/99c353ed965b1cf80562b0674bf56383c6fc6b5d))
+* **wake:** record Codex prompt submits ([#3413](https://github.com/avivsinai/agent-message-queue/issues/3413)) ([184428c](https://github.com/avivsinai/agent-message-queue/commit/184428c6297282d1628af72597b7f51c623b94cc))
+
 ## [0.351.0](https://github.com/avivsinai/agent-message-queue/compare/v0.350.1...v0.351.0) (2027-01-02)
 
 
