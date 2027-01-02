@@ -5,11 +5,13 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/ownerask"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -64,12 +66,35 @@ func runOwnerFollow(args []string) error {
 		if live := liveOwnerFollow(found.Follows, target); live != nil {
 			return printOwnerFollow(*live, common.JSON)
 		}
-		if !slices.ContainsFunc(found.Entries, func(entry thread.Entry) bool {
+		requestIndex := slices.IndexFunc(found.Entries, func(entry thread.Entry) bool {
 			return entry.ID == target && slices.Contains(thread.OpenerKinds, entry.Kind)
-		}) {
+		})
+		if requestIndex < 0 {
 			return NotFoundError("no request has id %s; amq owner follow lists existing follows", target)
 		}
+		request := found.Entries[requestIndex]
+		requestBody, requestRead := "", false
+		for _, copy := range request.Occurrences {
+			if copy.Agent != request.From || copy.Dir != fsq.MailboxOutboxSent {
+				continue
+			}
+			message, err := format.ReadMessageFile(copy.Path)
+			if err != nil {
+				return fmt.Errorf("read followed request %s: %w", target, err)
+			}
+			requestBody = message.Body
+			requestRead = true
+			break
+		}
+		if !requestRead {
+			return fmt.Errorf("followed request %s has no writer-owned sent copy", target)
+		}
 		context["target"] = target
+		context["request_subject"] = request.Subject
+		context["request_body"] = requestBody
+		if len(request.To) == 1 {
+			context["request_agent"] = request.To[0]
+		}
 		body = "Follow request " + target
 	}
 	return sendOwnerFollowRecord(common.Root, common.Me, messageSubject, body, "follow/", context, common.JSON)
@@ -175,6 +200,37 @@ func readOwnerFollows(base string, roots []thread.ScanRoot, entries []thread.Ent
 	skipped = append(slices.Clone(skipped), unreadSessionFolders(base)...)
 	follows, coverage := ownerask.FollowsFromScan(roots, entries, skipped, reduction)
 	var readErrors []ownerReadError
+	for i := range follows {
+		result := follows[i].Result
+		if result == nil || result.Body != "" {
+			continue
+		}
+		expected := *result
+		expected.Occurrences = nil
+		read := false
+		for _, copy := range result.Occurrences {
+			if copy.Agent != result.From || copy.Dir != fsq.MailboxOutboxSent {
+				continue
+			}
+			message, err := format.ReadMessageFile(copy.Path)
+			if err != nil || !reflect.DeepEqual(thread.EntryFromHeader(message.Header), expected) {
+				follows[i].State = thread.FollowCannotTell
+				follows[i].Result = nil
+				follows[i].Reason = "result evidence could not be read"
+				readErrors = append(readErrors, ownerReadError{Session: copy.Session, Agent: result.From, Reason: "decisive result evidence could not be read"})
+				break
+			}
+			result.Body = message.Body
+			read = true
+			break
+		}
+		if !read && follows[i].Result != nil {
+			follows[i].State = thread.FollowCannotTell
+			follows[i].Result = nil
+			follows[i].Reason = "result evidence could not be read"
+			readErrors = append(readErrors, ownerReadError{Session: follows[i].Session, Agent: result.From, Reason: "decisive result evidence could not be read"})
+		}
+	}
 	for _, mailbox := range coverage.Mailboxes {
 		readErrors = append(readErrors, ownerReadError{Session: mailbox.Session, Agent: mailbox.Agent, Reason: "follow evidence in this mailbox could not be read"})
 	}
@@ -275,6 +331,6 @@ func printOwnerFollow(follow thread.Follow, jsonOutput bool) error {
 	if target == "" {
 		target, _ = follow.Record.Context["follow"].(map[string]any)["subject"].(string)
 	}
-	_, err := fmt.Fprintf(os.Stdout, "%s\t%s\t%s\n", follow.Record.ID, follow.State, target)
+	_, err := fmt.Fprintf(os.Stdout, "%s\t%s\t%s\t%s\n", follow.Record.ID, follow.State, target, follow.Title())
 	return err
 }

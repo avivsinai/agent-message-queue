@@ -21,7 +21,7 @@ let calls = 0, bodies = [];
 async function fetch(url, init) {
   calls++; bodies.push(JSON.parse(init.body));
   if (calls===1) throw new Error("offline");
-  return {ok:true,json:async()=>({ok:true,replayed:false,thread:"follow/follow-1"})};
+  return {ok:true,json:async()=>({replayed:false,thread:"follow/follow-1"})};
 }
 const document = {createElement(){return {};}};
 const vm = require("vm");

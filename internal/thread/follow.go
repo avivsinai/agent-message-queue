@@ -55,10 +55,16 @@ type FollowCoverage struct {
 
 // Follow is one owner's request or agent promise and its proved state.
 type Follow struct {
-	Record  Entry       `json:"record"`
-	Session string      `json:"session,omitempty"` // writer session derived from checked scan evidence
-	Target  string      `json:"target,omitempty"`  // current request id after valid replacements; empty for subject
-	State   FollowState `json:"state"`
+	Record  Entry  `json:"record"`
+	Session string `json:"session,omitempty"` // writer session derived from checked scan evidence
+	Target  string `json:"target,omitempty"`  // current request id after valid replacements; empty for subject
+	Request *Entry `json:"request,omitempty"`
+	// RequestSubject, RequestBody, and RequestAgent are the immutable snapshot
+	// taken when the follow was created. Live request evidence takes precedence.
+	RequestSubject string      `json:"request_subject,omitempty"`
+	RequestBody    string      `json:"request_body,omitempty"`
+	RequestAgent   string      `json:"request_agent,omitempty"`
+	State          FollowState `json:"state"`
 	// Result is the closing message that came last for a request with parts.
 	Result *Entry `json:"result,omitempty"`
 	End    *Entry `json:"end,omitempty"`
@@ -66,12 +72,15 @@ type Follow struct {
 }
 
 type followFields struct {
-	forHandle string
-	target    string
-	subject   string
-	end       string
-	result    string
-	valid     bool
+	forHandle      string
+	target         string
+	subject        string
+	requestSubject string
+	requestBody    string
+	requestAgent   string
+	end            string
+	result         string
+	valid          bool
 }
 
 // Follows reduces checked follow controls against the complete request
@@ -121,7 +130,8 @@ func Follows(reduction *Reduction, entries []Entry, controls map[string]FollowCo
 			if control.Proof == ProofRefused || control.Entry.From == HumanHandle && fields.subject != "" {
 				continue
 			}
-			follow := Follow{Record: control.Entry, Session: FollowWriterSentMailbox(control.Entry).Session, Target: fields.target, State: FollowFollowing}
+			follow := Follow{Record: control.Entry, Session: FollowWriterSentMailbox(control.Entry).Session, Target: fields.target,
+				RequestSubject: fields.requestSubject, RequestBody: fields.requestBody, RequestAgent: fields.requestAgent, State: FollowFollowing}
 			if control.Proof != ProofOK || !fields.valid || !validControlEnvelope(control.Entry) || control.Entry.To[0] != HumanHandle || !writerSent(control.Entry) ||
 				(fields.target != "" && fields.subject != "") {
 				follow.State = FollowCannotTell
@@ -174,6 +184,7 @@ func parseFollowFields(entry Entry) (followFields, bool) {
 		dst  *string
 	}{
 		{"for", &fields.forHandle}, {"target", &fields.target}, {"subject", &fields.subject},
+		{"request_subject", &fields.requestSubject}, {"request_body", &fields.requestBody}, {"request_agent", &fields.requestAgent},
 		{"end", &fields.end}, {"result", &fields.result},
 	}
 	for _, value := range values {
@@ -246,6 +257,24 @@ func ownerEndSent(record, end Entry) bool {
 	})
 }
 
+// Title is the request's own title, never the generic follow-record title.
+func (f Follow) Title() string {
+	if f.Target != "" {
+		subject, body := f.RequestSubject, f.RequestBody
+		if f.Request != nil {
+			subject, body = f.Request.Subject, f.Request.Body
+		}
+		if title := strings.TrimSpace(subject); title != "" {
+			return title
+		}
+		if line, _, _ := strings.Cut(strings.TrimSpace(body), "\n"); strings.TrimSpace(line) != "" {
+			return strings.TrimSpace(line)
+		}
+		return "Request " + f.Target
+	}
+	return strings.TrimSpace(f.Record.Subject)
+}
+
 func resolveFollow(follow *Follow, reduction *Reduction, byID map[string]*Entry,
 	ends map[string][]FollowControl, unknownEnds map[string][]FollowControl,
 	results map[string][]FollowControl, unknownResults map[string][]FollowControl, coverage FollowCoverage) {
@@ -279,6 +308,9 @@ func resolveFollow(follow *Follow, reduction *Reduction, byID map[string]*Entry,
 		return
 	}
 	resolveRequestFollow(follow, reduction, byID, coverage)
+	if opener := byID[follow.Target]; opener != nil {
+		follow.Request = entryCopy(*opener)
+	}
 }
 
 func resolveSubjectFollow(follow *Follow, reduction *Reduction, results map[string][]FollowControl, coverage FollowCoverage) {

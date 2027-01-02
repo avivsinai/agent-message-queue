@@ -1209,9 +1209,20 @@ func parseThreadOpen(data []byte) (threadOpenFacts, error) {
 		created, _ := time.Parse(time.RFC3339Nano, follow.Record.Created)
 		projected := board.OwnerFollow{
 			ID: follow.Record.ID, Writer: follow.Record.From, Session: follow.Session,
-			Kind: kind, Subject: follow.Record.Subject, State: string(follow.State),
-			Reason: follow.Reason, Since: created, RequestBody: follow.Record.Body,
+			Kind: kind, Subject: follow.Title(), State: string(follow.State),
+			Reason: follow.Reason, Since: created, RequestBody: follow.RequestBody, Agent: follow.RequestAgent,
 			Target: follow.Target, Thread: follow.Record.Thread,
+		}
+		if follow.Request != nil {
+			if follow.Request.Body != "" {
+				projected.RequestBody = follow.Request.Body
+			} else if object, _ := follow.Record.Context["follow"].(map[string]any); object["target"] != follow.Target {
+				// The snapshot belongs to the original request, not a replacement.
+				projected.RequestBody = ""
+			}
+			if len(follow.Request.To) != 0 {
+				projected.Agent = follow.Request.To[0]
+			}
 		}
 		if follow.Result != nil {
 			projected.ResultID = follow.Result.ID
@@ -1221,6 +1232,32 @@ func parseThreadOpen(data []byte) (threadOpenFacts, error) {
 		}
 		facts.Follows = append(facts.Follows, projected)
 	}
+	sort.SliceStable(facts.Follows, func(i, j int) bool {
+		a, b := facts.Follows[i], facts.Follows[j]
+		rank := func(state string) int {
+			switch state {
+			case "result":
+				return 0
+			case "cannot_tell":
+				return 1
+			default:
+				return 2
+			}
+		}
+		if rank(a.State) != rank(b.State) {
+			return rank(a.State) < rank(b.State)
+		}
+		if a.State == "result" {
+			if !a.ResultAt.Equal(b.ResultAt) {
+				return a.ResultAt.After(b.ResultAt)
+			}
+			return a.ID < b.ID
+		}
+		if !a.Since.Equal(b.Since) {
+			return a.Since.Before(b.Since)
+		}
+		return a.ID < b.ID
+	})
 	for _, gap := range doc.FollowReadErrors {
 		facts.FollowReadErrors = append(facts.FollowReadErrors, board.FollowReadError{Session: gap.Session, Agent: gap.Agent, Reason: gap.Reason})
 	}

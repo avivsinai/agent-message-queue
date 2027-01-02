@@ -544,9 +544,10 @@ func ownerItemFilterKind(it OwnerItem) string {
 func inboxTeamKey(session string) string { return clean(session) }
 
 type pageOwnerFollow struct {
-	ID, Writer, Session, Kind, Subject, State, Reason              string
-	Since, RequestBody, ResultID, ResultBody, ResultFrom, ResultAt string
-	CanGotIt                                                       bool
+	ID, Writer, Agent, Session, Kind, Subject, State, StateLabel, Reason string
+	Since, RequestBody, ResultID, ResultBody, ResultFrom, ResultAt       string
+	BylineAgent, BylineVerb                                              string
+	CanGotIt                                                             bool
 }
 
 func ownerFollowsHTMLPage(follows []OwnerFollow, now time.Time) []pageOwnerFollow {
@@ -558,7 +559,13 @@ func ownerFollowsHTMLPage(follows []OwnerFollow, now time.Time) []pageOwnerFollo
 			Reason: clean(follow.Reason), Since: age(now.Sub(follow.Since)) + " ago",
 			RequestBody: teamMaskText(picture.RedactBody(follow.RequestBody)), ResultID: follow.ResultID,
 			ResultBody: teamMaskText(picture.RedactBody(follow.ResultBody)), ResultFrom: clean(follow.ResultFrom),
-			CanGotIt: follow.State == "result" && follow.ResultID != "",
+			CanGotIt:    follow.State == "result" && follow.ResultID != "",
+			StateLabel:  map[string]string{"result": "Done", "following": "In progress", "cannot_tell": "Cannot tell"}[follow.State],
+			BylineAgent: clean(follow.Writer), BylineVerb: "promised",
+		}
+		if follow.Kind == "request" {
+			row.BylineAgent = clean(follow.Agent)
+			row.BylineVerb = "asked"
 		}
 		if !follow.ResultAt.IsZero() {
 			row.ResultAt = age(now.Sub(follow.ResultAt)) + " ago"

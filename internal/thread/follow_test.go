@@ -311,6 +311,29 @@ func assertFollowCase(t *testing.T, input followCase, want []wantFollow) {
 	}
 }
 
+func TestFollowRequestTitle(t *testing.T) {
+	open := followMessage("ask", "user@demo", []string{"builder@demo"}, format.KindQuestion, 1)
+	open.Subject = "Deploy the fix"
+	open.Body = "Deploy build 42 and verify it"
+	control := requestFollow("follow", "ask", 2)
+	rows := Follows(ReduceObligations([]ScanRoot{{Root: "/base"}, {Session: "demo", Root: "/demo"}}, []Entry{open}, time.Time{}, nil), []Entry{open}, map[string]FollowControl{control.Entry.ID: control}, FollowCoverage{})
+	if len(rows) != 1 || rows[0].Request == nil || rows[0].Request.ID != open.ID || rows[0].Title() != open.Subject {
+		t.Fatalf("request projection = %+v", rows)
+	}
+	fallback := Follow{Target: "ask", Request: &Entry{Body: "First line\nSecond line"}}
+	if got := fallback.Title(); got != "First line" {
+		t.Fatalf("body fallback title = %q", got)
+	}
+	fallback.Request.Body = ""
+	if got := fallback.Title(); got != "Request ask" {
+		t.Fatalf("id fallback title = %q", got)
+	}
+	missing := Follow{Target: "gone", RequestSubject: "Deploy the fix", Record: Entry{Subject: "Tell me when done"}}
+	if got := missing.Title(); got != "Deploy the fix" {
+		t.Fatalf("missing-evidence snapshot title = %q", got)
+	}
+}
+
 func requestFollow(id, target string, second int) FollowControl {
 	return followControl(id, "user", map[string]any{"for": "user", "target": target}, second)
 }

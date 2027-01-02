@@ -324,8 +324,6 @@ div.option > .option-why { display: block; }
 .follows { margin-top: 20px; }
 .follow-row { border-bottom: 1px solid var(--line); background: var(--surface); }
 .follow-row:last-child { border-bottom: 0; }
-.follow-open > summary { min-height: 56px; }
-.follow-open-label { flex: 0 0 auto; color: var(--accent); font-size: 13px; font-weight: 600; }
 .follow-state-label { flex: 0 0 auto; padding: 2px 7px; border-radius: 999px; background: var(--selected); color: var(--muted); font-size: 11px; text-transform: uppercase; }
 .follow-state-result .follow-state-label { color: var(--accent); }
 .follow-state-cannot_tell .follow-state-label { color: var(--warning); }
@@ -336,9 +334,8 @@ div.option > .option-why { display: block; }
 .follow-actions { padding: 0 20px 14px; margin-top: 0; }
 .follow-action-status { flex: 1 1 18rem; margin: 0; font-size: 13px; }
 @media (max-width: 600px) {
-  .follow-open > summary { align-items: flex-start; flex-wrap: wrap; padding-block: 12px; }
-  .follow-open .item-row-text { min-width: 0; }
-  .follow-open .question-title { overflow-wrap: anywhere; }
+  .follow-row .item-row-text { min-width: 0; }
+  .follow-row .question-title { overflow-wrap: anywhere; }
   .follow-actions { padding-inline: 16px; }
   .follow-actions .btn { min-height: 44px; }
 }

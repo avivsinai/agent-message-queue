@@ -68,9 +68,15 @@ func TestOwnerFollowHTMLShowsEvidenceAndWriteControls(t *testing.T) {
 	model := Model{GeneratedAt: now, Config: DefaultConfig(), Inbox: Inbox{
 		FollowReadError: "follow records could not be read. Showing last known rows.",
 		Follows: []OwnerFollow{{
-			ID: "follow-1", Writer: "builder", Session: "s1", Subject: "Ship it", State: "result",
+			ID: "follow-1", Writer: "builder", Session: "s1", Kind: "subject", Subject: "Ship it", State: "result",
 			Since: now.Add(-time.Hour), RequestBody: "Please ship it", ResultID: "result-1",
 			ResultFrom: "builder", ResultAt: now, ResultBody: "Shipped and verified",
+		}, {
+			ID: "follow-2", Writer: "builder", Agent: "reviewer", Session: "s1", Kind: "request", Subject: "Review fix", State: "cannot_tell",
+			Since: now.Add(-time.Hour), RequestBody: "Review the fix", Reason: "decisive evidence is unreadable",
+		}, {
+			ID: "follow-3", Writer: "builder", Session: "s1", Kind: "subject", Subject: "Build it", State: "following",
+			Since: now.Add(-time.Hour), RequestBody: "Build it",
 		}},
 	}}
 	var out strings.Builder
@@ -80,11 +86,18 @@ func TestOwnerFollowHTMLShowsEvidenceAndWriteControls(t *testing.T) {
 	html := out.String()
 	for _, want := range []string{
 		"Tell me when done", "Showing last known rows", "Please ship it", "Shipped and verified",
-		"Result ID", "result-1", "Got it", "Stop", "follow-open-label", `data-stop="true"`,
+		"Done", "In progress", "Cannot tell", "decisive evidence is unreadable", "Got it", "Stop",
+		`data-result-id="result-1"`, `data-stop="false"`, `data-stop="true"`, "builder</strong>@s1", "reviewer</strong>@s1", "promised", "asked",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("follow HTML lacks %q", want)
 		}
+	}
+	if strings.Contains(html, "Result ID") || strings.Contains(html, "follow-open-label") {
+		t.Error("follow HTML exposes internal labels")
+	}
+	if got := strings.Count(html, `class="btn follow-end`); got != 3 {
+		t.Errorf("follow action buttons = %d, want one for each of three rows", got)
 	}
 }
 

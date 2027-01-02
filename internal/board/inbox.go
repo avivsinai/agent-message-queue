@@ -253,6 +253,7 @@ type OlderAgent struct {
 type OwnerFollow struct {
 	ID          string    `json:"id"`
 	Writer      string    `json:"writer"`
+	Agent       string    `json:"agent,omitempty"`
 	Session     string    `json:"session,omitempty"`
 	Kind        string    `json:"kind"`
 	Subject     string    `json:"subject"`

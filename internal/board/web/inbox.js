@@ -363,7 +363,7 @@
       try {
         var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": page.token()}, body: JSON.stringify(request)});
         var reply = await response.json().catch(function () { return null; });
-        if (!response.ok || !reply || !reply.ok) {
+        if (!response.ok || !reply || reply.ok === false) {
           var reason = reply && reply.reason || (response.status === 403 ? "Write token expired; reload the page." : "The follow was not ended.");
           line.textContent = reason + (reply && reply.indeterminate ? " Retry this same action to check the result." : " Reload before retrying.");
           button.disabled = response.status === 403;
