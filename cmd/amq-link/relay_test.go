@@ -486,8 +486,8 @@ func TestMemberRejectsClassicalPeerBeforeStreamUse(t *testing.T) {
 	cfg, _ := identity.ConfigForPeer(serverID)
 	cfg.CurvePreferences = []tls.CurveID{tls.X25519}
 	a, b := net.Pipe()
-	defer a.Close()
-	defer b.Close()
+	defer func() { _ = a.Close() }()
+	defer func() { _ = b.Close() }()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	result := make(chan error, 1)

@@ -252,8 +252,8 @@ func TestDoorStatusFailureAndFallbackCases(t *testing.T) {
 				// Status must still classify observations from older listeners.
 				now := time.Now().UTC()
 				a, b := net.Pipe()
-				defer a.Close()
-				defer b.Close()
+				defer func() { _ = a.Close() }()
+				defer func() { _ = b.Close() }()
 				d.metrics.observeConn(a, tlsKey{version: tls.VersionName(tls.VersionTLS13), curve: tls.X25519.String()}, now)
 				if err := d.writeStatus(now); err != nil {
 					t.Fatal(err)
