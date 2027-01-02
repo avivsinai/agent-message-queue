@@ -204,10 +204,17 @@ jobs:
           repositories: homebrew-tap,scoop-bucket
           permission-contents: write
 
-      - name: Bound concurrent Go builds
+      - name: Configure parallel notarization and bound Go builds
+        id: parallel_notary
         shell: bash
         run: |
           set -euo pipefail
+          active_codesign="${AMQ_CODESIGN_SCRIPT:-scripts/codesign-macos.sh}"
+          if [[ ! -f "$active_codesign" ]] || ! grep -q 'codesign_lock=' "$active_codesign"; then
+            echo "parallel_args=" >> "$GITHUB_OUTPUT"
+            echo "::notice::Active signing script ($active_codesign) lacks shared codesign lock; preserving default GoReleaser parallelism."
+            exit 0
+          fi
           real_go="$(command -v go)"
           wrapper_dir="$RUNNER_TEMP/amq-go-bin"
           slot_dir="$RUNNER_TEMP/amq-go-build-slots"
@@ -225,6 +232,7 @@ jobs:
             echo "AMQ_GO_BUILD_SLOT_DIR=$slot_dir"
             echo "AMQ_GO_BUILD_SLOTS=$(sysctl -n hw.ncpu)"
           } >> "$GITHUB_ENV"
+          echo "parallel_args=--parallelism 12" >> "$GITHUB_OUTPUT"
 
       - name: Release
         id: publish_release
@@ -232,7 +240,7 @@ jobs:
         with:
           distribution: goreleaser
           version: '~> v2'
-          args: release --clean --parallelism 12 ${{ steps.goreleaser_config.outputs.args }} --release-notes ${{ runner.temp }}/RELEASE_NOTES.md
+          args: release --clean ${{ steps.parallel_notary.outputs.parallel_args }} ${{ steps.goreleaser_config.outputs.args }} --release-notes ${{ runner.temp }}/RELEASE_NOTES.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ steps.tap-app.outputs.token || secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
