@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
@@ -167,7 +166,7 @@ func (p *questionPopup) offer(ctx context.Context, items []board.OwnerItem, enab
 			p.answer = ownerAnswer(ctx, p.run.store, p.run.env)
 		}
 		if p.open == nil && p.run != nil {
-			p.open = func(ctx context.Context) error { return openPopupBoard(ctx, p.run.store.Dir) }
+			p.open = func(ctx context.Context) error { return openPopupBoard(ctx, p.run.store.Dir, runBoardScript) }
 		}
 		go p.loop(ctx)
 	})
@@ -250,7 +249,7 @@ func (p *questionPopup) report(format string, args ...any) {
 	}
 }
 
-func openPopupBoard(ctx context.Context, storeDir string) error {
+func openPopupBoard(ctx context.Context, storeDir string, run boardScriptRunner) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	record, ok := readServeRecord(serveRecordPath())
@@ -261,8 +260,8 @@ func openPopupBoard(ctx context.Context, storeDir string) error {
 	if target == "" {
 		return errors.New("the board serve record has an invalid local URL")
 	}
-	if out, err := exec.CommandContext(ctx, "/usr/bin/open", target).CombinedOutput(); err != nil {
-		return fmt.Errorf("open board: %w: %s", err, strings.TrimSpace(string(out)))
+	if err := openBoardDefaultURL(ctx, target, run); err != nil {
+		return fmt.Errorf("open board: %w", err)
 	}
 	return nil
 }
