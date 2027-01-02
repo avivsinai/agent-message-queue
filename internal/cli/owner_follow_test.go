@@ -62,6 +62,29 @@ func TestOwnerFollowCommandResultAndEnd(t *testing.T) {
 	}
 }
 
+func TestThreadOpenProjectsFollowsFromItsOwnerScan(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	base := filepath.Join(t.TempDir(), "mail")
+	configureSendTestRoot(t, base)
+	ensureSendSessionAgent(t, base, "builder")
+	ensureSendSessionAgent(t, base, "user")
+	created := runOwnerFollowJSON(t, "follow", "--root", base, "--me", "builder", "--subject", "Ship the thread-open read", "--json")
+	followID := created["id"].(string)
+	text, _, err := captureEnvOutput(t, func() error {
+		return runThreadOpen([]string{"--root", base, "--all-sessions", "--include-base", "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result threadOpenResult
+	if err := json.Unmarshal([]byte(text), &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.FollowRead || len(result.Follows) != 1 || result.Follows[0].Record.ID != followID {
+		t.Fatalf("thread open follow read = %t, follows %+v; output %s", result.FollowRead, result.Follows, text)
+	}
+}
+
 func TestOwnerFollowSubjectPromiseAndDrainLine(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	base := filepath.Join(t.TempDir(), "mail")

@@ -347,10 +347,54 @@
       target = target && target.querySelector("summary") || document.querySelector('[data-tab="inbox/mail"]');
       if (target) { target.focus(); }
     }
+    function showFollowActions() {
+      content.querySelectorAll("button.follow-end").forEach(function (button) { button.hidden = false; });
+    }
+    async function endFollow(button) {
+      if (button.disabled) { return; }
+      var row = button.closest(".follow-row"), line = row.querySelector(".follow-action-status");
+      var buttons = row.querySelectorAll("button.follow-end"), stop = button.dataset.stop === "true";
+      if (!page.validActionId(button.dataset.actionId || "")) { button.dataset.actionId = page.newActionId(); }
+      var request = {action: "owner_follow.end", action_id: button.dataset.actionId,
+        payload: JSON.stringify({follow_id: row.dataset.followId, stop: stop})};
+      buttons.forEach(function (control) { control.disabled = true; });
+      button.setAttribute("aria-busy", "true");
+      line.textContent = stop ? "Stopping…" : "Recording Got it…";
+      try {
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": page.token()}, body: JSON.stringify(request)});
+        var reply = await response.json().catch(function () { return null; });
+        if (!response.ok || !reply || !reply.ok) {
+          var reason = reply && reply.reason || (response.status === 403 ? "Write token expired; reload the page." : "The follow was not ended.");
+          line.textContent = reason + (reply && reply.indeterminate ? " Retry this same action to check the result." : " Reload before retrying.");
+          button.disabled = response.status === 403;
+        } else {
+          row.dataset.followState = "ended";
+          line.textContent = reply.replayed ? "Already ended." : "Follow ended.";
+          if (reply.thread) {
+            var link = document.createElement("a");
+            link.className = "message-thread";
+            link.href = "amq://thread/" + encodeURIComponent(reply.thread);
+            link.textContent = "Open thread " + reply.thread;
+            line.append(" ", link);
+          }
+        }
+      } catch (_) {
+        line.textContent = "Connection lost; whether the follow ended is unconfirmed. Retry this same action to check.";
+        button.disabled = false;
+      } finally {
+        button.removeAttribute("aria-busy");
+        line.focus();
+      }
+    }
     showMessageActions();
+    showFollowActions();
     content.addEventListener("click", function (event) {
       var button = event.target.closest("[data-message-action]");
       if (button) { changeMessages(button); }
+      if (!button) {
+        var followButton = event.target.closest("button.follow-end");
+        if (followButton) { endFollow(followButton); }
+      }
     });
     function auditContext(row) {
       var choices = auditChoices.get(row) || {};
@@ -1304,6 +1348,7 @@
       }
       restoreAwayControls();
       showMessageActions();
+      showFollowActions();
       currentRows.forEach(function (row) {
         var key = deliveryKey(row);
         if (key) { currentAnswerRows.set(key, row); }

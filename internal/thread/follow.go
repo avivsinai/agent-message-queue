@@ -55,9 +55,10 @@ type FollowCoverage struct {
 
 // Follow is one owner's request or agent promise and its proved state.
 type Follow struct {
-	Record Entry       `json:"record"`
-	Target string      `json:"target,omitempty"` // current request id after valid replacements; empty for subject
-	State  FollowState `json:"state"`
+	Record  Entry       `json:"record"`
+	Session string      `json:"session,omitempty"` // writer session derived from checked scan evidence
+	Target  string      `json:"target,omitempty"`  // current request id after valid replacements; empty for subject
+	State   FollowState `json:"state"`
 	// Result is the closing message that came last for a request with parts.
 	Result *Entry `json:"result,omitempty"`
 	End    *Entry `json:"end,omitempty"`
@@ -120,7 +121,7 @@ func Follows(reduction *Reduction, entries []Entry, controls map[string]FollowCo
 			if control.Proof == ProofRefused || control.Entry.From == HumanHandle && fields.subject != "" {
 				continue
 			}
-			follow := Follow{Record: control.Entry, Target: fields.target, State: FollowFollowing}
+			follow := Follow{Record: control.Entry, Session: FollowWriterSentMailbox(control.Entry, reduction).Session, Target: fields.target, State: FollowFollowing}
 			if control.Proof != ProofOK || !fields.valid || !validControlEnvelope(control.Entry) || control.Entry.To[0] != HumanHandle || !writerSent(control.Entry, reduction) ||
 				(fields.target != "" && fields.subject != "") {
 				follow.State = FollowCannotTell
@@ -218,6 +219,10 @@ func FollowWriterSentMailbox(entry Entry, reductions ...*Reduction) FollowMailbo
 			mailbox.Session = copy.Session
 			return mailbox
 		}
+	}
+	if fields, present := parseFollowFields(entry); entry.ReplyTo == "" && present && (fields.subject != "" || fields.target != "") && len(entry.Occurrences) != 0 {
+		// A follow record and its copy for the owner are written in one queue root.
+		mailbox.Session = entry.Occurrences[0].Session
 	}
 	if entry.ReplyTo == "" && len(reductions) != 0 && reductions[0] != nil {
 		fields, present := parseFollowFields(entry)

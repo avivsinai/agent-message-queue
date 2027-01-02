@@ -26,10 +26,11 @@ func TestAgentReviewRequestPRSubjectStaysRelated(t *testing.T) {
 			"state":"pending"
 		}]
 	}`)
-	items, _, _, err := parseThreadOpen(data)
+	facts, err := parseThreadOpen(data)
 	if err != nil {
 		t.Fatal(err)
 	}
+	items := facts.Items
 	if len(items) != 1 || len(items[0].Relations) != 1 {
 		t.Fatalf("items = %+v", items)
 	}

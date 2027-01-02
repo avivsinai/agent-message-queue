@@ -1886,6 +1886,15 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		}
 		stale := map[string]bool{}
 		for i, nr := range a.Input.Results {
+			if nr.Name == "amq" && !nr.Result.FollowsRead {
+				if old, ok := previous[nr.Name]; ok && old.Result.Status == StatusOK && !old.Result.ReadFailed {
+					a.Input.Results[i].Result.Follows = slices.Clone(old.Result.Follows)
+					a.Input.Results[i].Result.FollowsRead = false
+					if len(a.Input.Results[i].Result.FollowReadErrors) == 0 {
+						a.Input.Results[i].Result.FollowReadErrors = []FollowReadError{{Reason: "follow records could not be read"}}
+					}
+				}
+			}
 			if old, ok := previous[nr.Name]; ok && nr.Result.ObservedAt.Before(old.Result.ObservedAt) {
 				// Disabled and unavailable have no read clock. They are the
 				// current source decision, so they supersede an old failure.

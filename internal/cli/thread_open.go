@@ -31,12 +31,15 @@ type (
 )
 
 type threadOpenResult struct {
-	Schema      string                 `json:"schema"`
-	GeneratedAt string                 `json:"generated_at"`
-	BaseRoot    string                 `json:"base_root"`
-	Sessions    []string               `json:"sessions"`
-	Obligations []threadOpenObligation `json:"obligations"`
-	Coverage    threadOpenCoverage     `json:"coverage"`
+	Schema           string                 `json:"schema"`
+	GeneratedAt      string                 `json:"generated_at"`
+	BaseRoot         string                 `json:"base_root"`
+	Sessions         []string               `json:"sessions"`
+	Obligations      []threadOpenObligation `json:"obligations"`
+	Coverage         threadOpenCoverage     `json:"coverage"`
+	Follows          []thread.Follow        `json:"follows,omitempty"`
+	FollowRead       bool                   `json:"follow_read"`
+	FollowReadErrors []ownerReadError       `json:"follow_read_errors,omitempty"`
 	// Follow is set by --follow: one entry per listed opener and per
 	// outbound routed opener, as trace --follow reports it.
 	Follow []traceFollow `json:"follow,omitempty"`
@@ -335,6 +338,7 @@ func runThreadOpen(args []string) error {
 	if *followFlag {
 		result.Follow = followOpeners(scanRoots, scan.Entries, open, red.OutboundOpeners)
 	}
+	result.Follows, result.FollowRead, result.FollowReadErrors = readOwnerFollows(baseRoot, scanRoots, scan.Entries, result.Coverage.Skipped, red)
 
 	if common.JSON {
 		return writeJSON(os.Stdout, result)

@@ -21,6 +21,30 @@
     <h2 class="inbox-group-head{{if .Blocking}} is-blocking{{end}}" id="inbox-group-{{.Key}}">{{if .Blocking}}<span class="mark mark-flag" aria-hidden="true"></span>{{end}}{{.Label}} <span class="inbox-group-count">{{.Count}}</span></h2>
     <div class="inbox-list">{{range .Items}}{{template "inbox-item" .}}{{end}}</div>
   </section>{{end}}</div>
+  {{ if or .Follows .FollowReadError }}
+  <section id="follows" class="inbox-group follows" aria-labelledby="follows-title">
+    <h2 class="inbox-group-head" id="follows-title">Tell me when done <span class="inbox-group-count">{{ len .Follows }}</span></h2>
+    {{ if .FollowReadError }}<p class="read-error" role="status">{{ .FollowReadError }}</p>{{ end }}
+    <div class="inbox-list">{{ range .Follows }}
+    <article class="follow-row follow-state-{{ .State }}" data-follow-id="{{ .ID }}">
+      <details class="item-details follow-open"><summary class="item-row"><span class="item-row-text"><span class="follow-open-label">Open</span> <span class="follow-state-label">{{ .State }}</span> <h3 class="question-title">{{ .Subject }}</h3>
+        <span class="item-byline"><strong>{{ .Writer }}</strong>{{ if .Session }}@{{ .Session }}{{ end }} · {{ .Since }}</span></span><span class="item-chevron" aria-hidden="true"></span></summary>
+        <div class="item-body follow-detail">
+          {{ if .Reason }}<p class="read-error">{{ .Reason }}</p>{{ end }}
+          <h4>Request</h4><p class="question-text follow-body">{{ if .RequestBody }}{{ .RequestBody }}{{ else }}(empty request){{ end }}</p>
+          {{ if .ResultID }}<h4>Result {{ if .ResultFrom }}from {{ .ResultFrom }}{{ end }}{{ if .ResultAt }} · {{ .ResultAt }}{{ end }}</h4>
+          <p class="question-text follow-body follow-result">{{ if .ResultBody }}{{ .ResultBody }}{{ else }}(empty result){{ end }}</p>
+          <p class="result-id"><span>Result ID</span> <code>{{ .ResultID }}</code></p>{{ end }}
+        </div>
+      </details>
+      {{ if $.WriteToken }}<div class="actions follow-actions">
+        <button type="button" class="btn follow-end follow-got-it" data-stop="false"{{ if not .CanGotIt }} disabled{{ end }} hidden>Got it</button>
+        <button type="button" class="btn follow-end follow-stop" data-stop="true" hidden>Stop</button>
+        <span class="answer-result follow-action-status" role="status" aria-live="polite" tabindex="-1"></span>
+      </div>{{ end }}
+    </article>{{ end }}</div>
+  </section>
+  {{ end }}
   {{with .Older}}<details class="item-details older-obligations"><summary>{{.Total}} open before the {{.Window}} obligation window: {{len .Owner}} for you, {{.Live}} for live agent seats, {{.OffOrDormant}} for off or dormant seats, {{.Unknown}} for unknown seats</summary><div class="detail-content">
     <p class="request-note">These records are visible here, not current waiting items, Floor alerts, or owed mail. Live means a station has a live wake. Off or dormant does not claim retirement; unknown means station evidence is missing or unreadable.</p>
     {{if .Owner}}<div class="inbox-list">{{range .Owner}}{{template "inbox-item" .}}{{end}}</div>{{end}}

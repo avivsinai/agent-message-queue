@@ -25,6 +25,7 @@ import (
 
 const (
 	ActionSendHandle         = "send.handle"
+	ActionOwnerFollowEnd     = "owner_follow.end"
 	ActionChangeModel        = "model.change.request"
 	ActionChangeModelExecute = "model.change.execute"
 	ActionRemoveCoder        = "team.coder.remove.request"
@@ -687,6 +688,9 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return q, q.Item != "" && (q.ActionID == "" || validOwnerActionID(q.ActionID)) && fieldsBesideIDEmpty && q.Option != "" && q.Text == ""
 	case ActionSendHandle:
 		return q, validOwnerSendShape(q)
+	case ActionOwnerFollowEnd:
+		_, ok := DecodeOwnerFollowEnd(q)
+		return q, ok
 	case ActionChangeModel:
 		return q, validModelChangeShape(q)
 	case ActionChangeModelExecute:

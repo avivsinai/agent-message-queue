@@ -139,8 +139,10 @@ func runOwnerUnfollow(args []string) error {
 	if object, _ := follow.Record.Context["follow"].(map[string]any); object["subject"] != nil {
 		recipient = follow.Record.From
 	}
-	writeRoot := base
 	writer := thread.FollowWriterSentMailbox(follow.Record)
+	if follow.Session != "" {
+		writer.Session = follow.Session
+	}
 	if writer.Session != "" {
 		roots, err := thread.ProjectRoots(base)
 		if err != nil {
@@ -149,7 +151,6 @@ func runOwnerUnfollow(args []string) error {
 		matched := false
 		for _, root := range roots {
 			if root.Session == writer.Session {
-				writeRoot = root.Root
 				matched = true
 				break
 			}
@@ -158,7 +159,33 @@ func runOwnerUnfollow(args []string) error {
 			return fmt.Errorf("follow %s writer session %q is not in this project", follow.Record.ID, writer.Session)
 		}
 	}
-	return sendOwnerFollowRecordTo(writeRoot, common.Me, recipient, "Follow ended", body, follow.Record.Thread, context, common.JSON)
+	return sendOwnerFollowRecordFrom(base, writer.Session, common.Me, recipient, "Follow ended", body, follow.Record.Thread, context, common.JSON)
+}
+
+type ownerReadError struct {
+	Session string `json:"session,omitempty"`
+	Agent   string `json:"agent,omitempty"`
+	Reason  string `json:"reason"`
+}
+
+// readOwnerFollows adds the follow facts to thread open's existing owner
+// scan. Coverage names only evidence that could change a follow, not every
+// unrelated skipped message in the obligation reduction.
+func readOwnerFollows(base string, roots []thread.ScanRoot, entries []thread.Entry, skipped []thread.Skipped, reduction *thread.Reduction) ([]thread.Follow, bool, []ownerReadError) {
+	skipped = append(slices.Clone(skipped), unreadSessionFolders(base)...)
+	follows, coverage := ownerask.FollowsFromScan(roots, entries, skipped, reduction)
+	var readErrors []ownerReadError
+	for _, mailbox := range coverage.Mailboxes {
+		readErrors = append(readErrors, ownerReadError{Session: mailbox.Session, Agent: mailbox.Agent, Reason: "follow evidence in this mailbox could not be read"})
+	}
+	for range coverage.Files {
+		readErrors = append(readErrors, ownerReadError{Reason: "decisive follow evidence could not be read"})
+	}
+	slices.SortFunc(readErrors, func(a, b ownerReadError) int {
+		return strings.Compare(a.Session+"\x00"+a.Agent+"\x00"+a.Reason, b.Session+"\x00"+b.Agent+"\x00"+b.Reason)
+	})
+	readErrors = slices.Compact(readErrors)
+	return follows, len(readErrors) == 0, readErrors
 }
 
 func ownerProjectFollows(base string) (ownerask.Result, error) {
@@ -194,6 +221,13 @@ func sendOwnerFollowRecord(root, me, subject, body, threadPrefix string, follow 
 }
 
 func sendOwnerFollowRecordTo(root, me, recipient, subject, body, threadPrefix string, follow map[string]any, jsonOutput bool) error {
+	return sendOwnerFollowRecordFrom(root, "", me, recipient, subject, body, threadPrefix, follow, jsonOutput)
+}
+
+// sendOwnerFollowRecordFrom keeps the base-root pin and names both ends of a
+// same-session write explicitly. The send resolver, not a second pin bypass,
+// selects the writer's queue root and its owner sent copy.
+func sendOwnerFollowRecordFrom(base, session, me, recipient, subject, body, threadPrefix string, follow map[string]any, jsonOutput bool) error {
 	nonce, err := format.NewMessageID(time.Now())
 	if err != nil {
 		return err
@@ -206,9 +240,12 @@ func sendOwnerFollowRecordTo(root, me, recipient, subject, body, threadPrefix st
 	if err != nil {
 		return err
 	}
-	args := []string{"--root", root, "--me", me, "--to", recipient,
+	args := []string{"--root", base, "--me", me, "--to", recipient,
 		"--thread", threadID, "--kind", string(format.KindStatus), "--notify", string(format.NotifyPassive),
 		"--labels", "pinned", "--subject", subject, "--body", body, "--context", string(encoded)}
+	if session != "" {
+		args = append(args, "--from-session", session, "--session", session)
+	}
 	if me == reservedHumanHandle {
 		args = append(args, "--allow-self")
 	}

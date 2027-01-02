@@ -28,6 +28,13 @@ func (r *Result) refreshFollows() {
 	r.Follows = thread.Follows(r.reduction, r.Entries, r.FollowControls, r.FollowCoverage)
 }
 
+// FollowsFromScan projects follow facts from a scan the caller already made.
+// It re-reads only decisive control copies for writer and ownership proof.
+func FollowsFromScan(roots []thread.ScanRoot, entries []thread.Entry, skipped []thread.Skipped, reduction *thread.Reduction) ([]thread.Follow, thread.FollowCoverage) {
+	controls, coverage := checkedFollowControls(roots, entries, skipped, reduction)
+	return thread.Follows(reduction, entries, controls, coverage), coverage
+}
+
 func followRecordID(entry thread.Entry) (string, bool) {
 	object, _ := entry.Context["follow"].(map[string]any)
 	forHandle, _ := object["for"].(string)
@@ -157,6 +164,9 @@ func checkedFollowControls(roots []thread.ScanRoot, entries []thread.Entry, skip
 
 func followCoverage(roots []thread.ScanRoot, skipped []thread.Skipped) thread.FollowCoverage {
 	coverage := thread.FollowCoverage{}
+	// The base root contains the session roots: the deepest root owns a path.
+	roots = slices.Clone(roots)
+	slices.SortFunc(roots, func(a, b thread.ScanRoot) int { return len(b.Root) - len(a.Root) })
 	for _, gap := range skipped {
 		matched := false
 		for _, root := range roots {

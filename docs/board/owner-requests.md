@@ -93,6 +93,16 @@ reads `amq owner list --json`, and a push notice that reads this watch.
 `amq owner answer <id> <option>` answers a listed question by option number or
 label, as on the phone, through `amq reply --me user`.
 
+**Tell me when done** is separate from what waits on the owner. Its rows come
+from `amq owner follow`: **Open** shows the request and a proved result;
+**Got it** ends the follow with that exact result ID; **Stop** ends it without
+a result in any state. Follow records and results do not appear again under
+Messages and do not change the waiting count. The browser sends only the
+follow ID and stop choice; the server resolves the writer session, thread,
+recipient and result. A connection retry keeps the same action ID. When new
+follow evidence cannot be read, the board keeps last-known rows and says so
+instead of claiming that the list is empty.
+
 The text header, the Flow strip, the pane's `waiting_total` and the
 Requests headline all count these items. Items are listed blocking first,
 then oldest first. The live browser tab shows the same count and updates it
