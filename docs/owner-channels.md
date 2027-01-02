@@ -181,7 +181,7 @@ or result subject; the same local-only privacy choice as `amq-push` applies.
 The script sends one notice when the waiting count rises and one for each new
 followed result. `sent-results` stores the follow record ID, the same
 result-de-duplication key `amq-push` uses, only after the channel accepts the
-send; `last-open` stores the last notified count. Both are mode 0600. A failed
-send leaves its state unchanged and is retried on the next watch line; a
+send; `last-open` stores the count-notification baseline. Both are mode 0600.
+A failed send leaves its state unchanged and is retried on the next watch line; a
 restart sends neither a result nor a count twice. If the watch stops, the
 script sends `AMQ notices stopped. Restart the notifier.` and exits 1.

@@ -52,12 +52,16 @@ fi
 notify_post() {
 	# Only the file's name is an argument. Its URL, token and headers stay in
 	# curl's standard input, so ps and the process table never carry the secret.
-	if ! cat "$AMQ_NOTIFY_SECRET_FILE" | curl -fsS --config - \
-		--output "$response" --data-binary "@$payload" \
-		--header "Content-Type: $1" 2>/dev/null; then
+	if ! notify_http_code=$(cat "$AMQ_NOTIFY_SECRET_FILE" | curl -fsS --config - \
+		--output "$response" --data-binary "@$payload" --write-out '%{http_code}' \
+		--header "Content-Type: $1" 2>/dev/null); then
 		echo "owner-notify: $notify_service send failed" >&2
 		return 1
 	fi
+	case $notify_http_code in
+		2??) ;;
+		*) echo "owner-notify: $notify_service did not accept the send" >&2; return 1 ;;
+	esac
 }
 
 notify_json_post() {
@@ -103,7 +107,7 @@ Subject: $2"
 # heartbeat line therefore tries it again. EOF is never a quiet success.
 amq owner watch --json | while IFS= read -r line; do
 	open=$(printf '%s\n' "$line" | jq -er '.open // 0 | if type == "number" and . >= 0 and floor == . then . else empty end') || continue
-	complete=$(printf '%s\n' "$line" | jq -er 'if has("complete") then .complete else true end | select(type == "boolean")') || continue
+	complete=$(printf '%s\n' "$line" | jq -er 'if (.coverage? | type) == "object" and (.coverage | has("complete")) then .coverage.complete elif has("complete") then .complete else true end | if type == "boolean" then tostring else empty end') || continue
 
 	printf '%s\n' "$line" | jq -c '.follows[]? | select(.state == "result" and .result != null) | {id: .record.id, subject: (.result.subject // "")}' |
 	while IFS= read -r follow; do
@@ -126,9 +130,13 @@ amq owner watch --json | while IFS= read -r line; do
 			notify_text="AMQ: $open requests waiting."
 		fi
 		if [ "$complete" != true ]; then
-			notify_text="AMQ: at least $open requests waiting (the list is incomplete)."
+			if [ "$open" = 1 ]; then
+				notify_text="AMQ: at least 1 request waiting (the list is incomplete)."
+			else
+				notify_text="AMQ: at least $open requests waiting (the list is incomplete)."
+			fi
 		fi
-		request_subject=$(printf '%s\n' "$line" | jq -r '.request.subject // ""')
+		request_subject=$(printf '%s\n' "$line" | jq -r 'if (.request? | type) == "object" and (.request | has("subject")) then .request.subject elif (.requests? | type) == "array" and (.requests | length) == 1 then .requests[0].subject else "" end | . // ""')
 		if notify_send "$notify_text" "$request_subject"; then
 			last_count=$open
 			write_count || exit 1

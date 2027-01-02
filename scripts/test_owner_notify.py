@@ -27,6 +27,8 @@ class Service:
     def __init__(self, name: str):
         self.name = name
         self.requests: list[dict[str, object]] = []
+        self.fail_requests = {2}
+        self.redirect_first = False
         service = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -38,8 +40,13 @@ class Service:
                     "authorization": self.headers.get("Authorization", ""),
                     "body": body,
                 })
+                if service.redirect_first and len(service.requests) == 1:
+                    self.send_response(302)
+                    self.send_header("Location", "/accepted")
+                    self.end_headers()
+                    return
                 # The first result send fails. The next watch line must retry it.
-                if len(service.requests) == 2:
+                if len(service.requests) in service.fail_requests:
                     self.send_response(500)
                     self.end_headers()
                     return
@@ -84,7 +91,8 @@ class OwnerNotifyTest(unittest.TestCase):
         fake_amq = self.bin / "amq"
         fake_amq.write_text('#!/bin/sh\ncat "$AMQ_FAKE_WATCH_LINES"\n', encoding="utf-8")
         fake_amq.chmod(0o755)
-        self.service = Service(self._testMethodName.removeprefix("test_"))
+        service_name = self._testMethodName.removeprefix("test_")
+        self.service = Service(service_name if service_name in {"telegram", "slack", "ntfy"} else "ntfy")
         self.addCleanup(self.service.close)
         self.secret = self.dir / "service.conf"
 
@@ -142,7 +150,7 @@ class OwnerNotifyTest(unittest.TestCase):
         # default carries no request or result subject.
         subjects = self.service.name == "slack"
         first = self.run_notifier([
-            {**snapshot, "request": {"subject": REQUEST_SUBJECT}},
+            {**snapshot, "requests": [{"subject": REQUEST_SUBJECT}]},
             new_result,
             heartbeat,
         ], subjects=subjects)
@@ -199,6 +207,51 @@ class OwnerNotifyTest(unittest.TestCase):
         ])
         self.assertEqual(sent.read_text(encoding="utf-8"), FOLLOW_ID + "\n")
         self.assertEqual(count.read_text(encoding="utf-8"), "1\n")
+
+    def test_partial_snapshot_preserves_dedup_and_false_event(self) -> None:
+        self.secret.write_text(f'url = "{self.service.url}/owner-topic"\n', encoding="utf-8")
+        self.secret.chmod(0o600)
+        self.service.fail_requests = set()
+        self.state.mkdir(mode=0o700)
+        (self.state / "sent-results").touch(mode=0o600)
+        count = self.state / "last-open"
+        count.write_text("1\n", encoding="utf-8")
+        count.chmod(0o600)
+
+        result = self.run_notifier([
+            {"event": "snapshot", "open": 0, "coverage": {"complete": False}, "requests": [], "follows": []},
+            {"event": "heartbeat", "open": 1, "complete": True, "follows": []},
+            {"event": "opened", "open": 2, "complete": False, "request": {"subject": REQUEST_SUBJECT}, "follows": []},
+        ])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.texts(self.service.requests), [
+            "AMQ: at least 2 requests waiting (the list is incomplete). " + BOARD,
+            "AMQ notices stopped. Restart the notifier. " + BOARD,
+        ])
+        self.assertEqual(count.read_text(encoding="utf-8"), "2\n")
+
+    def test_ntfy_redirect_retries_without_advancing_state(self) -> None:
+        self.secret.write_text(f'url = "{self.service.url}/owner-topic"\n', encoding="utf-8")
+        self.secret.chmod(0o600)
+        self.service.fail_requests = set()
+        self.service.redirect_first = True
+        result_line = {
+            "event": "followed",
+            "open": 0,
+            "follows": [{
+                "record": {"id": FOLLOW_ID},
+                "state": "result",
+                "result": {"subject": RESULT_SUBJECT},
+            }],
+        }
+        result = self.run_notifier([result_line, {**result_line, "event": "heartbeat"}])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.texts(self.service.requests), [
+            "AMQ: a result you asked for is ready. " + BOARD,
+            "AMQ: a result you asked for is ready. " + BOARD,
+            "AMQ notices stopped. Restart the notifier. " + BOARD,
+        ])
+        self.assertEqual((self.state / "sent-results").read_text(encoding="utf-8"), FOLLOW_ID + "\n")
 
     def test_telegram(self) -> None:
         self.exercise_service()
