@@ -75,7 +75,8 @@ func runCleanup(args []string) error {
 		"unread mail or such a message names as",
 		"[image: <path>] are never removed, and nothing is removed unless you run",
 		"this command. Messages labeled pinned, standing-order, or standing-order-withdrawn,",
-		"and their direct referrers stay until removed by hand.",
+		"and their direct referrers stay until removed by hand. Follow/end records and",
+		"the request, closing and replacement evidence of a live follow also stay.",
 		"A size bound can remove an image an agent has not opened",
 		"yet when no unread or open message names it.",
 		"Raw native-capture evidence follows its enabled seat policy. Ordinary",
@@ -256,7 +257,10 @@ func runCleanup(args []string) error {
 		for id := range keptCaptures {
 			open[id] = true
 		}
-		protected := map[string]bool{}
+		protected, err := followRetentionIDs(absPath(root))
+		if err != nil {
+			return err
+		}
 		for _, entry := range scan.Entries {
 			if slices.ContainsFunc(entry.Labels, func(label string) bool {
 				return label == "pinned" || label == "standing-order" || label == "standing-order-withdrawn"

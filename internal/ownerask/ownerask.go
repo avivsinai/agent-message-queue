@@ -165,13 +165,13 @@ func Open(roots []thread.ScanRoot, cutoff time.Time, cache *Cache) Result {
 	}
 	// The unresolved messages come from a reduction without the settled
 	// rule of Requests, so the coverage still names each gap.
-	red := thread.ReduceObligations(nil, entries, cutoff, nil)
+	red := thread.ReduceObligations(roots, entries, cutoff, nil)
 	owner, ambiguous := Requests(entries, cutoff)
 	// Only a message to or from the owner can open or close an owner request.
 	apart := func(id, from string) bool {
 		return from != thread.HumanHandle && !slices.Contains(entries[at[id]].To, thread.HumanHandle)
 	}
-	return Result{
+	found := Result{
 		Owner:      owner,
 		Owed:       slices.DeleteFunc(slices.Clone(owner), func(ob *thread.Obligation) bool { return ob.Closed }),
 		Skipped:    append(skipped, red.Skipped...),
@@ -179,7 +179,12 @@ func Open(roots []thread.ScanRoot, cutoff time.Time, cache *Cache) Result {
 		Ambiguous:  slices.DeleteFunc(ambiguous, func(a thread.Ambiguous) bool { return apart(a.ID, a.From) }),
 		Read:       read,
 		Opened:     opened,
+		Entries:    entries,
+		roots:      roots,
+		reduction:  red,
 	}
+	found.refreshFollows()
+	return found
 }
 
 // Requests returns the obligations of the owner handle in entries, open and
@@ -207,13 +212,19 @@ func Requests(entries []thread.Entry, cutoff time.Time) ([]*thread.Obligation, [
 // the roots whose folders were all read, and Opened the files opened in the
 // roots that count reads.
 type Result struct {
-	Owner      []*thread.Obligation
-	Owed       []*thread.Obligation
-	Skipped    []thread.Skipped
-	Unresolved []thread.Unresolved
-	Ambiguous  []thread.Ambiguous
-	Read       int
-	Opened     int
+	Owner          []*thread.Obligation
+	Owed           []*thread.Obligation
+	Skipped        []thread.Skipped
+	Unresolved     []thread.Unresolved
+	Ambiguous      []thread.Ambiguous
+	Read           int
+	Opened         int
+	Entries        []thread.Entry
+	Follows        []thread.Follow
+	FollowControls map[string]thread.FollowControl
+	FollowCoverage thread.FollowCoverage
+	roots          []thread.ScanRoot
+	reduction      *thread.Reduction
 }
 
 // Complete reports whether every root and file was read and every message

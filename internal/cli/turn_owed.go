@@ -8,6 +8,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/followup"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/ownerask"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -20,21 +21,43 @@ type owedRequest struct {
 	DueKind   string     `json:"due_kind,omitempty"`
 }
 
-// owedReduction reduces the same retained obligation history as thread open.
-// It writes the header cache only when store is set.
-func owedReduction(root *fsq.DeliveryRoot, me, session string, now time.Time, store bool) (*thread.Reduction, error) {
+type owedCollection struct {
+	reduction *thread.Reduction
+	scan      thread.ScanResult
+	skipped   []thread.Skipped
+}
+
+// collectOwed reduces the retained obligation history as thread open does.
+// Its existing caller-scope scan also carries the caller's subject promises.
+func collectOwed(root *fsq.DeliveryRoot, me, session string, now time.Time, store bool) (*owedCollection, error) {
 	scope := thread.ScanRoot{Root: root.Base(), Session: session}
 	cutoff := now.UTC().Add(-thread.DefaultObligationMaxAge)
 	cache := loadTurnOwedHeaderCache(root, scope.Root, session, me)
-	scan, err := thread.CollectAllCached([]thread.ScanRoot{scope}, cutoff, cache, func(string, error) error { return nil })
+	skipped := []thread.Skipped{}
+	scan, err := thread.CollectAllCached([]thread.ScanRoot{scope}, cutoff, cache, func(path string, err error) error {
+		skipped = append(skipped, thread.Skipped{Path: path, Error: err.Error()})
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
+	skipped = restoreSubjectPromiseCache(root, me, session, cache, &scan, skipped)
 	red := thread.ReduceObligations([]thread.ScanRoot{scope}, scan.Entries, cutoff, nil)
 	if store {
 		cache.Store(scan)
 	}
-	return red, root.VerifyBase()
+	if err := root.VerifyBase(); err != nil {
+		return nil, err
+	}
+	return &owedCollection{reduction: red, scan: scan, skipped: skipped}, nil
+}
+
+func owedReduction(root *fsq.DeliveryRoot, me, session string, now time.Time, store bool) (*thread.Reduction, error) {
+	collected, err := collectOwed(root, me, session, now, store)
+	if err != nil {
+		return nil, err
+	}
+	return collected.reduction, nil
 }
 
 // owedBy reports whether me still owes ob.
@@ -42,13 +65,25 @@ func owedBy(ob *thread.Obligation, me, session string) bool {
 	return ob.Open() && ob.Owner == (thread.Participant{Session: session, Handle: me})
 }
 
-// turnOwed lists the requests me owes. Deadlines travel with routed messages;
-// older local completion timers predate reply_by.
 func turnOwed(root *fsq.DeliveryRoot, me, session string, now time.Time) ([]owedRequest, error) {
-	red, err := owedReduction(root, me, session, now, true)
+	owed, _, err := turnOwedWithPromises(root, me, session, now)
+	return owed, err
+}
+
+func turnOwedWithPromises(root *fsq.DeliveryRoot, me, session string, now time.Time) ([]owedRequest, []thread.Follow, error) {
+	collected, err := collectOwed(root, me, session, now, true)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	scope := thread.ScanRoot{Root: root.Base(), Session: session}
+	follows := ownerask.SubjectPromises(scope, me, collected.scan, collected.skipped, collected.reduction)
+	promises := make([]thread.Follow, 0, len(follows))
+	for _, follow := range follows {
+		if follow.State == thread.FollowFollowing || follow.State == thread.FollowCannotTell {
+			promises = append(promises, follow)
+		}
+	}
+	red := collected.reduction
 	owed := []owedRequest{}
 	for _, ob := range red.Obligations {
 		if !owedBy(ob, me, session) {
@@ -60,7 +95,7 @@ func turnOwed(root *fsq.DeliveryRoot, me, session string, now time.Time) ([]owed
 		if opener.ReplyBy == "" && ob.Requester.Project == "" && ob.Requester.Session == session && fsq.ValidateHandle(ob.Requester.Handle) == nil {
 			timer, err := followup.ReadCompletion(root, ob.Requester.Handle, opener.ID)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if timer.To == me && timer.TargetProject == "" && (timer.TargetSession == "" || timer.TargetSession == session) {
 				completion = timer.Due
@@ -94,9 +129,9 @@ func turnOwed(root *fsq.DeliveryRoot, me, session string, now time.Time) ([]owed
 		return strings.Compare(a.ID, b.ID)
 	})
 	if err := root.VerifyBase(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return owed[:min(5, len(owed))], nil
+	return owed[:min(5, len(owed))], promises, nil
 }
 
 func owedRequestLines(owed []owedRequest, now time.Time) string {

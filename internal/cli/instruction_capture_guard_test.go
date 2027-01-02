@@ -69,6 +69,12 @@ func ownerProofWriterCases(replyIDs map[string]string) []ownerProofWriterCase {
 		{path: "owner answer", name: "owner answer", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
 			return runOwner([]string{"answer", "--root", root, replyIDs[root], "an answer"})
 		}},
+		{path: "owner follow", name: "owner follow", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
+			return runOwner([]string{"follow", "--root", root, "--me", "user", "missing"})
+		}},
+		{path: "owner unfollow", name: "owner unfollow", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
+			return runOwner([]string{"unfollow", "--root", root, "--me", "user", "missing"})
+		}},
 		{path: "team declare", name: "team declare as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
 			return runTeamDeclare([]string{"--root", root, "--me", "user", "--lead", "lead=opus", "collab"})
 		}},

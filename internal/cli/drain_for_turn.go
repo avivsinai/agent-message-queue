@@ -2,6 +2,7 @@ package cli
 
 import (
 	"cmp"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // passivePreviewLimit is the most Unicode code points a digest preview holds,
@@ -33,6 +35,7 @@ type forTurnRemaining struct {
 // the command claimed: len(Drained) + len(Passive).
 type drainForTurnResult struct {
 	Owed      []owedRequest    `json:"owed"`
+	Promises  []thread.Follow  `json:"promises"`
 	Drained   []drainItem      `json:"drained"`
 	Passive   []passiveDigest  `json:"passive"`
 	Count     int              `json:"count"`
@@ -185,7 +188,7 @@ func readUnreadForTurn(deliveryRoot *fsq.DeliveryRoot, me string, filenames []st
 
 // outputForTurn prints wake-eligible mail in full, then one digest per
 // passive message, then the counts still unread.
-func outputForTurn(jsonOutput bool, me string, route []string, items []inboxItem, rest forTurnRemaining, owed []owedRequest, now time.Time) error {
+func outputForTurn(jsonOutput bool, me string, route []string, items []inboxItem, rest forTurnRemaining, owed []owedRequest, now time.Time, promises []thread.Follow) error {
 	full := make([]drainItem, 0, len(items))
 	digests := make([]passiveDigest, 0)
 	for _, item := range items {
@@ -199,10 +202,13 @@ func outputForTurn(jsonOutput bool, me string, route []string, items []inboxItem
 		if owed == nil {
 			owed = []owedRequest{}
 		}
-		return writeJSON(os.Stdout, drainForTurnResult{Owed: owed, Drained: full, Passive: digests, Count: len(items), Remaining: rest})
+		if promises == nil {
+			promises = []thread.Follow{}
+		}
+		return writeJSON(os.Stdout, drainForTurnResult{Owed: owed, Promises: promises, Drained: full, Passive: digests, Count: len(items), Remaining: rest})
 	}
 	if len(items) == 0 {
-		return writeStdout("%s", owedRequestLines(owed, now))
+		return writeStdout("%s%s", owedRequestLines(owed, now), subjectPromiseLines(promises))
 	}
 	if err := writeStdout("[AMQ] %d new message(s) for %s:\n\n", len(items), me); err != nil {
 		return err
@@ -229,7 +235,21 @@ func outputForTurn(jsonOutput bool, me string, route []string, items []inboxItem
 	case rest.Passive > 0:
 		next = " Passive mail needs no turn of its own."
 	}
-	return writeStdout("[AMQ] Unread: %d urgent, %d other wake-eligible, %d passive.%s\n%s", rest.Urgent, rest.Eligible, rest.Passive, next, owedRequestLines(owed, now))
+	return writeStdout("[AMQ] Unread: %d urgent, %d other wake-eligible, %d passive.%s\n%s%s", rest.Urgent, rest.Eligible, rest.Passive, next, owedRequestLines(owed, now), subjectPromiseLines(promises))
+}
+
+func subjectPromiseLines(promises []thread.Follow) string {
+	var out strings.Builder
+	for _, promise := range promises {
+		object, _ := promise.Record.Context["follow"].(map[string]any)
+		subject, _ := object["subject"].(string)
+		fmt.Fprintf(&out, "owed: %s (follow %s", subject, promise.Record.ID)
+		if promise.State == thread.FollowCannotTell {
+			out.WriteString(", cannot tell")
+		}
+		out.WriteString(")\n")
+	}
+	return out.String()
 }
 
 func writePassiveDigestText(d passiveDigest) error {
