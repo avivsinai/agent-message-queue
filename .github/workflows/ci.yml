@@ -90,6 +90,8 @@ jobs:
         run: python3 scripts/test_test_shards.py
       - name: Test CI change classifier
         run: python3 -m unittest scripts/test_classify_ci_changes.py
+      - name: Test owner notifier
+        run: make check-owner-notify
       - name: Module, contract, and hook checks
         run: make mod-tidy-check contract-check hook-env-check
       - name: Save Go build cache from main

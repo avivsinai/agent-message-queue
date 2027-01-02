@@ -120,31 +120,70 @@ The host reads `|` as the start of its options and a line break as a new
 item. If the owner turns subjects on, replace both in each subject first. If
 the host does not find `amq` or `jq`, give their full paths.
 
-## Example: a push notice
+## Telegram, Slack, or ntfy
 
-This made-up notifier reads the watch and sends one push notice each time the
-count goes up. It sends the count and a tokenless Inbox link. The addresses
-are not real services. The
-watch runs until it is stopped, so when it ends the notifier says so and exits
-with 1: a stopped notifier must not look like nothing waits.
+An outside channel stays one-way: the owner reads `amq owner list` and comes
+back to `amq owner reply` or `/open/`. The channel never carries answers and
+never writes to an inbox.
+
+[`examples/owner-notify.sh`](../examples/owner-notify.sh) pipes `amq owner watch --json` to one outside
+channel. It needs POSIX `sh`, `jq`, and `curl`. AMQ keeps no token and starts no
+channel. Choose a private state folder and a tokenless board link, then create a
+service secret as a **curl config fragment**, not shell code:
 
 ```sh
-#!/bin/sh
-last=0
-board=https://board.example.invalid/open/
-cd "$HOME/work/project" && amq owner watch --json | while IFS= read -r line; do
-  n=$(printf '%s\n' "$line" | jq -r '.open')
-  if [ "$n" -gt "$last" ]; then
-    curl -fsS -d "AMQ: $n wait on you. $board" \
-      https://push.example.invalid/owner || continue
-  fi
-  last=$n
-done
-echo "amq owner watch stopped: no more notices" >&2
-curl -fsS -d "AMQ notices stopped. Restart the notifier." https://push.example.invalid/owner
-exit 1
+export AMQ_NOTIFY_STATE_DIR="$HOME/.amq/owner-notify"
+mkdir -p "$AMQ_NOTIFY_STATE_DIR"
+chmod 700 "$AMQ_NOTIFY_STATE_DIR"
+export AMQ_NOTIFY_SECRET_FILE="$AMQ_NOTIFY_STATE_DIR/service.conf"
+export AMQ_BOARD_URL="https://board.example.com/open/"
 ```
 
-At its start `last` is 0, so a restart sends one notice when requests already
-wait. Keep `last` in a file to avoid that. A chat app looks the same, with its
-own send call.
+The secret file must be a regular mode-0600 file. Its contents go to `curl
+--config -` on standard input, so the token and any token-bearing URL do not
+appear in the process list. Run the script from the project root.
+
+**Telegram.** Put the bot token in the URL in `service.conf`:
+
+```text
+url = "https://api.telegram.org/bot<token>/sendMessage"
+```
+
+```sh
+AMQ_TELEGRAM_CHAT_ID=<chat-id> examples/owner-notify.sh telegram
+```
+
+**Slack.** Put the bot bearer token in `service.conf`:
+
+```text
+url = "https://slack.com/api/chat.postMessage"
+header = "Authorization: Bearer <token>"
+```
+
+```sh
+AMQ_SLACK_CHANNEL=<channel-id> examples/owner-notify.sh slack
+```
+
+**ntfy.** Put the private topic URL and, when the topic uses token auth, its
+bearer token in `service.conf` (omit the header for an unauthenticated topic):
+
+```text
+url = "https://ntfy.sh/<topic>"
+header = "Authorization: Bearer <token>"
+```
+
+```sh
+examples/owner-notify.sh ntfy
+```
+
+By default a notice contains only the count or `AMQ: a result you asked for is
+ready.`, plus `AMQ_BOARD_URL` when set. `AMQ_NOTIFY_SUBJECTS=1` adds the request
+or result subject; the same local-only privacy choice as `amq-push` applies.
+
+The script sends one notice when the waiting count rises and one for each new
+followed result. `sent-results` stores the follow record ID, the same
+result-de-duplication key `amq-push` uses, only after the channel accepts the
+send; `last-open` stores the count-notification baseline. Both are mode 0600.
+A failed send leaves its state unchanged and is retried on the next watch line; a
+restart sends neither a result nor a count twice. If the watch stops, the
+script sends `AMQ notices stopped. Restart the notifier.` and exits 1.
