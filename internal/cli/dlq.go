@@ -71,6 +71,52 @@ type dlqListItem struct {
 	SortKey        time.Time `json:"-"`
 }
 
+func resolveDLQMailbox(common *commonFlags, session string, ignorePin bool) (string, bool, error) {
+	me, err := normalizeHandle(common.Me)
+	if err != nil {
+		return "", false, UsageError("--me: %v", err)
+	}
+	common.Me = me
+	root, routed, err := resolveMailboxRoot(common, session)
+	if err != nil {
+		return "", false, err
+	}
+	if err := validatePinOverride(common, ignorePin, routed); err != nil {
+		return "", false, err
+	}
+	if err := guardMailboxContext(common.flagSet, common.flagSet.Name(), root, routed, ignorePin, common.rootExplicit()); err != nil {
+		return "", false, err
+	}
+	return root, routed, nil
+}
+
+// Reading marks an envelope inspected, so read, retry and purge share the
+// write checks. List validates the handle on its opened root instead.
+func openDLQForUpdate(common *commonFlags, session string, ignorePin bool) (string, *fsq.DeliveryRoot, error) {
+	root, routed, err := resolveDLQMailbox(common, session, ignorePin)
+	if err != nil {
+		return "", nil, err
+	}
+	me := common.Me
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(root, me); err != nil {
+			return "", nil, err
+		}
+	}
+	deliveryIdentity, err := snapshotMailboxDeliveryRoot(root, routed, ignorePin)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := requireMailbox(root, me); err != nil {
+		return "", nil, err
+	}
+	if err := validateKnownHandles(root, common.Strict, me); err != nil {
+		return "", nil, err
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, deliveryIdentity)
+	return root, deliveryRoot, err
+}
+
 func runDLQList(args []string) error {
 	fs := flag.NewFlagSet("dlq list", flag.ContinueOnError)
 	common := addCommonFlags(fs)
@@ -88,21 +134,11 @@ func runDLQList(args []string) error {
 	if err := requireMe(common.Me); err != nil {
 		return err
 	}
-	me, err := normalizeHandle(common.Me)
-	if err != nil {
-		return UsageError("--me: %v", err)
-	}
-	common.Me = me
-	root, routed, err := resolveMailboxRoot(common, *sessionFlag)
+	root, routed, err := resolveDLQMailbox(common, *sessionFlag, *ignoreSessionPinFlag)
 	if err != nil {
 		return err
 	}
-	if err := validatePinOverride(common, *ignoreSessionPinFlag, routed); err != nil {
-		return err
-	}
-	if err := guardMailboxContext(fs, "dlq list", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
-		return err
-	}
+	me := common.Me
 
 	if *newFlag && *curFlag {
 		return UsageError("use only one of --new or --cur")
@@ -275,41 +311,11 @@ func runDLQRead(args []string) error {
 	if *idFlag == "" {
 		return UsageError("--id is required")
 	}
-	me, err := normalizeHandle(common.Me)
-	if err != nil {
-		return UsageError("--me: %v", err)
-	}
-	common.Me = me
-	root, routed, err := resolveMailboxRoot(common, *sessionFlag)
+	_, deliveryRoot, err := openDLQForUpdate(common, *sessionFlag, *ignoreSessionPinFlag)
 	if err != nil {
 		return err
 	}
-	if err := validatePinOverride(common, *ignoreSessionPinFlag, routed); err != nil {
-		return err
-	}
-	if err := guardMailboxContext(fs, "dlq read", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
-		return err
-	}
-	if me == reservedHumanHandle {
-		if err := guardOwnerProofWrite(root, me); err != nil {
-			return err
-		}
-	}
-	deliveryIdentity, err := snapshotMailboxDeliveryRoot(root, routed, *ignoreSessionPinFlag)
-	if err != nil {
-		return err
-	}
-	if err := requireMailbox(root, me); err != nil {
-		return err
-	}
-
-	if err := validateKnownHandles(root, common.Strict, me); err != nil {
-		return err
-	}
-	deliveryRoot, err := fsq.OpenDeliveryRoot(root, deliveryIdentity)
-	if err != nil {
-		return err
-	}
+	me := common.Me
 	defer func() { _ = deliveryRoot.Close() }()
 
 	filename, err := ensureFilename(*idFlag)
@@ -411,41 +417,11 @@ func runDLQRetry(args []string) error {
 	if *idFlag != "" && *allFlag {
 		return UsageError("use --id or --all, not both")
 	}
-	me, err := normalizeHandle(common.Me)
-	if err != nil {
-		return UsageError("--me: %v", err)
-	}
-	common.Me = me
-	root, routed, err := resolveMailboxRoot(common, *sessionFlag)
+	root, deliveryRoot, err := openDLQForUpdate(common, *sessionFlag, *ignoreSessionPinFlag)
 	if err != nil {
 		return err
 	}
-	if err := validatePinOverride(common, *ignoreSessionPinFlag, routed); err != nil {
-		return err
-	}
-	if err := guardMailboxContext(fs, "dlq retry", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
-		return err
-	}
-	if me == reservedHumanHandle {
-		if err := guardOwnerProofWrite(root, me); err != nil {
-			return err
-		}
-	}
-	deliveryIdentity, err := snapshotMailboxDeliveryRoot(root, routed, *ignoreSessionPinFlag)
-	if err != nil {
-		return err
-	}
-	if err := requireMailbox(root, me); err != nil {
-		return err
-	}
-
-	if err := validateKnownHandles(root, common.Strict, me); err != nil {
-		return err
-	}
-	deliveryRoot, err := fsq.OpenDeliveryRoot(root, deliveryIdentity)
-	if err != nil {
-		return err
-	}
+	me := common.Me
 	defer func() { _ = deliveryRoot.Close() }()
 
 	// dlq retry moves DLQ -> inbox and writes receipts: admit before any
@@ -611,41 +587,11 @@ func runDLQPurge(args []string) error {
 	if err := requireMe(common.Me); err != nil {
 		return err
 	}
-	me, err := normalizeHandle(common.Me)
-	if err != nil {
-		return UsageError("--me: %v", err)
-	}
-	common.Me = me
-	root, routed, err := resolveMailboxRoot(common, *sessionFlag)
+	root, deliveryRoot, err := openDLQForUpdate(common, *sessionFlag, *ignoreSessionPinFlag)
 	if err != nil {
 		return err
 	}
-	if err := validatePinOverride(common, *ignoreSessionPinFlag, routed); err != nil {
-		return err
-	}
-	if err := guardMailboxContext(fs, "dlq purge", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
-		return err
-	}
-	if me == reservedHumanHandle {
-		if err := guardOwnerProofWrite(root, me); err != nil {
-			return err
-		}
-	}
-	deliveryIdentity, err := snapshotMailboxDeliveryRoot(root, routed, *ignoreSessionPinFlag)
-	if err != nil {
-		return err
-	}
-	if err := requireMailbox(root, me); err != nil {
-		return err
-	}
-
-	if err := validateKnownHandles(root, common.Strict, me); err != nil {
-		return err
-	}
-	deliveryRoot, err := fsq.OpenDeliveryRoot(root, deliveryIdentity)
-	if err != nil {
-		return err
-	}
+	me := common.Me
 	defer func() { _ = deliveryRoot.Close() }()
 
 	var cutoff time.Time
