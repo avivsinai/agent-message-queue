@@ -505,35 +505,41 @@ func readCodexHookEntries(path string) (map[string][]codexHookEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	var file struct {
-		Hooks map[string][]struct {
-			Matcher *string `json:"matcher"`
-			Hooks   []struct {
-				Command           string  `json:"command"`
-				Timeout           *int    `json:"timeout"`
-				Async             bool    `json:"async"`
-				StatusMessage     *string `json:"statusMessage"`
-				AdditionalContext *int    `json:"additionalContextLimit"`
-			} `json:"hooks"`
+	type hookGroup struct {
+		Matcher *string `json:"matcher"`
+		Hooks   []struct {
+			Command           string  `json:"command"`
+			Timeout           *int    `json:"timeout"`
+			Async             bool    `json:"async"`
+			StatusMessage     *string `json:"statusMessage"`
+			AdditionalContext *int    `json:"additionalContextLimit"`
 		} `json:"hooks"`
 	}
-	if err := json.Unmarshal(raw, &file); err != nil {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
 		var typeErr *json.UnmarshalTypeError
 		if errors.As(err, &typeErr) {
-			field := strings.TrimPrefix(typeErr.Field, ".")
-			if field == "" {
-				field = "settings"
-			}
-			reason := field + " has the wrong type"
-			if field == "hooks" {
-				reason = "hooks is not an object"
-			}
-			return nil, fmt.Errorf("settings %s: %w", path, errors.New(reason))
+			return nil, fmt.Errorf("settings %s: %w", path, errors.New("settings has the wrong type"))
 		}
 		return nil, fmt.Errorf("settings %s: %w", path, err)
 	}
+	var rawEvents map[string]json.RawMessage
+	if rawHooks, ok := top["hooks"]; ok && string(rawHooks) != "null" {
+		if err := json.Unmarshal(rawHooks, &rawEvents); err != nil {
+			return nil, fmt.Errorf("settings %s: %w", path, errors.New("hooks is not an object"))
+		}
+	}
+	events := make([]string, 0, len(rawEvents))
+	for event := range rawEvents {
+		events = append(events, event)
+	}
+	slices.Sort(events)
 	out := map[string][]codexHookEntry{}
-	for event, groups := range file.Hooks {
+	for _, event := range events {
+		var groups []hookGroup
+		if err := json.Unmarshal(rawEvents[event], &groups); err != nil {
+			return nil, fmt.Errorf("settings %s: %w", path, fmt.Errorf("hooks.%s has the wrong type", event))
+		}
 		for g, group := range groups {
 			for h, hook := range group.Hooks {
 				if !strings.HasPrefix(hook.Command, wakeDialogHookMarker) {
