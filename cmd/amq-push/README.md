@@ -100,10 +100,11 @@ matched, does not stop request notices. The page and the notice then say "At lea
 N requests waiting" for a positive count or "No known requests waiting. The
 list is incomplete." The log, once per change, and `amq-push status` give the
 number of such gaps, and `amq owner list --json` names them. A known request
-that the scan may have missed stays in the count. A partial scan keeps the
-last complete follow-result set: it neither sends a new follow notice nor
-forgets an existing one. If the base queue itself is unavailable, notices
-pause and the page reports the count as unavailable.
+that the scan may have missed stays in the count. A partial scan reconciles
+each follow independently: a proved result still produces a notice, a proved
+end removes it, and only a follow whose own evidence may be missing keeps its
+previous row. If the base queue itself is unavailable, notices pause and the
+page reports the count as unavailable.
 Archiving a session with `amq session remove` clears its requests on the next
 scan.
 

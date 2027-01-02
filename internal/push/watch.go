@@ -156,7 +156,7 @@ func (s *server) scan() (bool, error) {
 	for id := range d.Followed {
 		previous = append(previous, thread.Follow{Record: thread.Entry{ID: id}})
 	}
-	followedResults := ownerask.RetainedFollowResults(found.Follows, previous, problem == "")
+	followedResults := ownerask.RetainedFollowResults(found.Follows, previous, found.Skipped)
 	followed := make(map[string]bool, len(followedResults))
 	for _, follow := range followedResults {
 		id := follow.Record.ID

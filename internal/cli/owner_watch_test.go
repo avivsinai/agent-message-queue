@@ -118,14 +118,59 @@ func TestOwnerWatchPrintsAFollowedResultFromTheWriterOutbox(t *testing.T) {
 	}
 }
 
-func TestOwnerWatchKeepsFollowsWhileCoverageIsIncomplete(t *testing.T) {
+func TestOwnerWatchKeepsAnOmittedFollowOnlyWhenItsEvidenceWasSkipped(t *testing.T) {
 	follows := []thread.Follow{{Record: thread.Entry{ID: "follow-1"}}}
-	lines, _, next := ownerWatchDiff(nil, follows, ownerRequestsResult{
-		Follows:  []thread.Follow{},
-		Coverage: ownerCoverage{Complete: false},
+	for _, test := range []struct {
+		name    string
+		skipped []thread.Skipped
+		want    int
+	}{
+		{name: "read scan drops an omitted row", want: 0},
+		{name: "unrelated bad file drops an omitted row", skipped: []thread.Skipped{{Path: "/root/agents/user/inbox/cur/other.md"}}, want: 0},
+		{name: "skipped follow file retains its row", skipped: []thread.Skipped{{Path: "/root/agents/user/inbox/cur/follow-1.md"}}, want: 1},
+		{name: "unread folder retains its row", skipped: []thread.Skipped{{Path: "/root/agents/user/inbox/cur"}}, want: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			lines, _, next := ownerWatchDiff(nil, follows, ownerRequestsResult{
+				Follows:  []thread.Follow{},
+				Coverage: ownerCoverage{Complete: len(test.skipped) == 0, Skipped: test.skipped},
+			})
+			if len(lines) > 1 || len(next) != test.want {
+				t.Fatalf("lines %v, retained %v; want %d rows", lines, next, test.want)
+			}
+		})
+	}
+}
+
+// Review of #3420: a durable ambiguous request reply must not suppress an
+// unrelated proved follow result, and list and watch must expose the same row.
+func TestOwnerWatchListsAndEmitsResultWhileCoverageIsIncomplete(t *testing.T) {
+	payments := ownerListSession(t)
+	ensureSendSessionAgent(t, payments, "reviewer")
+	now := time.Now().UTC()
+	parent := writeOwnerListQuestion(t, payments, "Parent todo", now, func(h *format.Header) {
+		h.To, h.Thread, h.Kind = []string{"reviewer"}, "p2p/builder__reviewer", format.KindTodo
 	})
-	if len(lines) != 0 || len(next) != 1 || next[0].Record.ID != "follow-1" {
-		t.Fatalf("partial coverage emitted %v or forgot %v", lines, next)
+	writeOwnerListQuestion(t, payments, "Forwarded todo", now.Add(-time.Minute), func(h *format.Header) {
+		h.Kind, h.Thread, h.Refs = format.KindTodo, "p2p/builder__reviewer", []string{parent}
+	})
+	created := runOwnerFollowJSON(t, "follow", "--root", payments, "--me", "builder", "--subject", "Ship the fix", "--json")
+	followID := created["id"].(string)
+	rows := runOwnerFollowListJSON(t, payments, "builder")
+	next := startOwnerWatch(t, filepath.Dir(payments), 0, time.Hour, time.Hour)
+	if first := next(); first.Event != "snapshot" || first.Coverage.Complete || len(first.Coverage.Ambiguous) == 0 {
+		t.Fatalf("first line = %+v", first)
+	}
+	result := runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--thread", rows[0].Record.Thread, "--kind", "status", "--notify", "passive", "--labels", "done", "--refs", followID, "--subject", "Fix shipped", "--body", "done", "--json")
+	if line := next(); line.Event != "followed" || line.Complete || line.Followed != 1 || len(line.Follows) != 1 || line.Follows[0].Result == nil || line.Follows[0].Result.ID != result["id"] {
+		t.Fatalf("line = %+v", line)
+	}
+	listed, err := ownerRequests(filepath.Dir(payments), 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listed.Coverage.Complete || listed.Followed != 1 || len(listed.Follows) != 1 || listed.Follows[0].Result == nil || listed.Follows[0].Result.ID != result["id"] {
+		t.Fatalf("list = %+v", listed)
 	}
 }
 

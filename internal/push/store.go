@@ -338,20 +338,6 @@ func (s *Store) claim(now time.Time) ([]string, error) {
 		if _, busy := s.active[endpoint]; busy || !ok || owed.Next.After(now) {
 			continue
 		}
-		if next.Problem != "" && !owed.Legacy {
-			requestOwed := false
-			for id := range owed.IDs {
-				if _, ok := next.Pending[id]; ok {
-					requestOwed = true
-					break
-				}
-			}
-			// A partial scan can carry known requests, but cannot confirm a
-			// follow-only notice. Keep its debt unchanged until coverage returns.
-			if !requestOwed {
-				continue
-			}
-		}
 		owed.Tries++
 		owed.Next = now.Add(owed.pause())
 		next.Owed[endpoint] = owed
