@@ -63,7 +63,7 @@ func userRolesDir() (string, error) {
 func resolveSeatRole(declarationPath string, agent *ProjectAgentConfig, fields map[string]json.RawMessage, pending string, pendingData []byte) error {
 	for _, field := range roleSeatFields {
 		if _, ok := fields[field]; ok {
-			return fmt.Errorf("agent %q names role %q and also sets %q; a seat that names a role sets only handle, role, cwd, worktree and named", agent.Handle, agent.Role, field)
+			return fmt.Errorf("agent %q names role %q and also sets %q; a seat that names a role sets only handle, role, launch_role, cwd, worktree and named", agent.Handle, agent.Role, field)
 		}
 	}
 	if err := fsq.ValidateHandle(agent.Role); err != nil {

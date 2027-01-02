@@ -384,7 +384,16 @@ func TestProjectConfigSeatRoleRefusals(t *testing.T) {
 			role: `{"schema":1,"command":["claude"]}`,
 			seat: `{"handle":"reviewer","role":"reviewer","env":{"REVIEW":"1"}}`,
 			want: func(string, string) []string {
-				return []string{`agent "reviewer" names role "reviewer" and also sets "env"`}
+				return []string{`agent "reviewer" names role "reviewer" and also sets "env"`, "launch_role"}
+			},
+		},
+		{
+			// Review finding: different launch_role and role file names silently preferred launch_role.
+			name: "launch role conflicts with role file",
+			role: `{"schema":1,"command":["claude"]}`,
+			seat: `{"handle":"reviewer","role":"reviewer","launch_role":"builder"}`,
+			want: func(string, string) []string {
+				return []string{`launch_role "builder" conflicts with role "reviewer"`}
 			},
 		},
 	} {

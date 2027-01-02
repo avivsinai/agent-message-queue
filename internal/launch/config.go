@@ -256,6 +256,9 @@ func (cfg ProjectConfig) Validate() error {
 				return fmt.Errorf("agent %q has invalid launch role: %w", agent.Handle, err)
 			}
 		}
+		if agent.LaunchRole != "" && agent.Role != "" && agent.LaunchRole != agent.Role {
+			return fmt.Errorf("agent %q launch_role %q conflicts with role %q", agent.Handle, agent.LaunchRole, agent.Role)
+		}
 		if agent.Worktree != nil {
 			path := agent.Worktree.Path
 			if err := agent.Worktree.Validate(); err != nil {

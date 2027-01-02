@@ -240,28 +240,32 @@ func teamFleet(request board.TeamCreateRequest, repository board.TeamRepository)
 	if request.SchemaVersion == 2 {
 		return teamFleetSchema2(request, repository)
 	}
-	return teamFleetEncoding(request, repository, false)
+	return teamFleetEncoding(request, repository, true, true)
 }
 
-// legacyTeamFleet reconstructs byte-identical declarations without saved seat roles.
-func legacyTeamFleet(request board.TeamCreateRequest, repository board.TeamRepository) (internallaunch.ProjectConfig, []byte, error) {
+func teamFleetWithoutLaunchRoles(request board.TeamCreateRequest, repository board.TeamRepository, recoverExited bool) (internallaunch.ProjectConfig, []byte, error) {
 	if request.SchemaVersion == 2 {
-		return teamFleetSchema2Recovery(request, repository, false)
+		return teamFleetSchema2Recovery(request, repository, recoverExited, false)
 	}
-	return teamFleetEncoding(request, repository, true)
+	return teamFleetEncoding(request, repository, recoverExited, false)
 }
 
-func teamFleetEncoding(request board.TeamCreateRequest, repository board.TeamRepository, legacy bool) (internallaunch.ProjectConfig, []byte, error) {
+// legacyTeamFleet reconstructs byte-identical declarations without recovery or saved seat roles.
+func legacyTeamFleet(request board.TeamCreateRequest, repository board.TeamRepository) (internallaunch.ProjectConfig, []byte, error) {
+	return teamFleetWithoutLaunchRoles(request, repository, false)
+}
+
+func teamFleetEncoding(request board.TeamCreateRequest, repository board.TeamRepository, recoverExited, saveRoles bool) (internallaunch.ProjectConfig, []byte, error) {
 	leadModel := repository.LeadModel()
 	if leadModel == "" {
 		return internallaunch.ProjectConfig{}, nil, errors.New("a lead model is required by the repository configuration")
 	}
 	named := true
-	fleet := internallaunch.ProjectConfig{Schema: internallaunch.ProjectConfigSchema, DefaultSession: request.Name, Named: &named, RecoverExitedSeats: !legacy,
+	fleet := internallaunch.ProjectConfig{Schema: internallaunch.ProjectConfigSchema, DefaultSession: request.Name, Named: &named, RecoverExitedSeats: recoverExited,
 		Layout: internallaunch.LayoutIntent{Type: internallaunch.LayoutMain}, Agents: []internallaunch.ProjectAgentConfig{{
 			Handle: request.Name + "-lead", LaunchRole: "lead", Command: []string{repository.Harness, "--model", leadModel}, Named: &named, ResumePolicy: internallaunch.ResumeFresh,
 		}}}
-	if legacy {
+	if !saveRoles {
 		fleet.Agents[0].LaunchRole = ""
 	}
 	for i, coder := range request.Coders {
@@ -270,7 +274,7 @@ func teamFleetEncoding(request board.TeamCreateRequest, repository board.TeamRep
 			return internallaunch.ProjectConfig{}, nil, errors.New("coder model is not configured for this repository")
 		}
 		launchRole := "coder"
-		if legacy {
+		if !saveRoles {
 			launchRole = ""
 		}
 		fleet.Agents = append(fleet.Agents, internallaunch.ProjectAgentConfig{
@@ -289,37 +293,51 @@ func teamFleetEncoding(request board.TeamCreateRequest, repository board.TeamRep
 	return fleet, append(encoded, '\n'), nil
 }
 
-// teamDeclarationCheck reports whether an existing same-name declaration keeps
-// its released recovery value (key absent, so false).
-func teamDeclarationCheck(root string, request board.TeamCreateRequest, fleet internallaunch.ProjectConfig) (bool, error) {
+// teamDeclarationCheck reports whether an accepted same-name declaration
+// needs its released recovery and no-role encoding preserved.
+func teamDeclarationCheck(root string, request board.TeamCreateRequest, fleet internallaunch.ProjectConfig) (bool, bool, error) {
 	path := filepath.Join(root, ".amq", "launch.json")
 	raw, err := fsq.ReadRegularNoFollowBounded(path, teamDeclarationMaxBytes)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, errors.New("existing team declaration could not be read")
+		return false, false, errors.New("existing team declaration could not be read")
 	}
 	declaration, err := internallaunch.ParseProjectConfig(path, raw)
 	if err != nil {
-		return false, errors.New("existing team declaration could not be validated")
+		return false, false, errors.New("existing team declaration could not be validated")
 	}
 	if declaration.DefaultSession != request.Name {
-		return false, teamDeclarationConflict{name: declaration.DefaultSession}
+		return false, false, teamDeclarationConflict{name: declaration.DefaultSession}
 	}
-	legacy := !declaration.RecoverExitedSeats
+	recoverExited := declaration.RecoverExitedSeats
+	noRoles := true
+	for _, agent := range declaration.Agents {
+		// Consultant identity is derived from the consultant declaration, not
+		// from a saved launch_role field.
+		noRoles = noRoles && (agent.LaunchRole == "" || agent.LaunchRole == "consultant")
+	}
 	declaration.RecoverExitedSeats = fleet.RecoverExitedSeats
-	if !reflect.DeepEqual(declaration, fleet) {
-		return false, errors.New("the existing same-name declaration differs from the requested team")
+	clearLaunchRoles := func(config *internallaunch.ProjectConfig) {
+		config.Agents = slices.Clone(config.Agents)
+		for i := range config.Agents {
+			config.Agents[i].LaunchRole = ""
+		}
 	}
-	return legacy, nil
+	clearLaunchRoles(&declaration)
+	clearLaunchRoles(&fleet)
+	if !reflect.DeepEqual(declaration, fleet) {
+		return false, false, errors.New("the existing same-name declaration differs from the requested team")
+	}
+	return recoverExited, noRoles, nil
 }
 
 func teamFleetSchema2(request board.TeamCreateRequest, repository board.TeamRepository) (internallaunch.ProjectConfig, []byte, error) {
-	return teamFleetSchema2Recovery(request, repository, true)
+	return teamFleetSchema2Recovery(request, repository, true, true)
 }
 
-func teamFleetSchema2Recovery(request board.TeamCreateRequest, repository board.TeamRepository, recoverExited bool) (internallaunch.ProjectConfig, []byte, error) {
+func teamFleetSchema2Recovery(request board.TeamCreateRequest, repository board.TeamRepository, recoverExited, saveRoles bool) (internallaunch.ProjectConfig, []byte, error) {
 	allocations, err := allocateTeamCreateSeats(request)
 	if err != nil {
 		return internallaunch.ProjectConfig{}, nil, err
@@ -345,7 +363,7 @@ func teamFleetSchema2Recovery(request board.TeamCreateRequest, repository board.
 			continue
 		}
 		agent := internallaunch.ProjectAgentConfig{Handle: allocation.Handle, Command: []string{seat.Harness, "--model", seat.Model}, Named: &named, ResumePolicy: internallaunch.ResumeFresh}
-		if recoverExited {
+		if saveRoles {
 			agent.LaunchRole = seat.Type
 		}
 		if allocation.WorktreePath != "" {
@@ -459,7 +477,7 @@ func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRe
 	if err := teamNameFree(store.BaseRoot, request.Name); err != nil {
 		return teamCreatePlan{}, err
 	}
-	legacy, err := teamDeclarationCheck(repository.ProjectRoot, request, fleet)
+	recoverExited, noRoles, err := teamDeclarationCheck(repository.ProjectRoot, request, fleet)
 	sessionRoot := filepath.Join(store.BaseRoot, request.Name)
 	var conflict teamDeclarationConflict
 	if errors.As(err, &conflict) {
@@ -472,8 +490,8 @@ func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRe
 	if err != nil {
 		return teamCreatePlan{}, err
 	}
-	if legacy {
-		if fleet, data, err = legacyTeamFleet(request, repository); err != nil {
+	if noRoles {
+		if fleet, data, err = teamFleetWithoutLaunchRoles(request, repository, recoverExited); err != nil {
 			return teamCreatePlan{}, err
 		}
 	}
@@ -542,6 +560,12 @@ func decodeTeamCreatePlan(raw json.RawMessage, request board.TeamCreateRequest, 
 		return plan, fmt.Errorf("the repository folder changed after this team action started: %s is missing or is another folder now; put the original folder back there, then resume again", board.Clean(plan.Repository.ProjectRoot))
 	}
 	fleet, data, err := teamFleet(request, plan.Repository)
+	if err == nil && !bytes.Equal(data, plan.FleetData) {
+		fleet, data, err = teamFleetWithoutLaunchRoles(request, plan.Repository, true)
+		if err == nil && bytes.Equal(data, plan.FleetData) {
+			log.Printf("team create: resumed declaration without launch roles")
+		}
+	}
 	if err == nil && !bytes.Equal(data, plan.FleetData) {
 		fleet, data, err = legacyTeamFleet(request, plan.Repository)
 		if err == nil && bytes.Equal(data, plan.FleetData) {
