@@ -69,6 +69,10 @@ func runOwner(args []string) error {
 		return runOwnerList(args[1:])
 	case args[0] == "watch":
 		return runOwnerWatch(args[1:])
+	case args[0] == "follow":
+		return runOwnerFollow(args[1:])
+	case args[0] == "unfollow":
+		return runOwnerUnfollow(args[1:])
 	case args[0] == "answer":
 		return runOwnerAnswer(args[1:])
 	}

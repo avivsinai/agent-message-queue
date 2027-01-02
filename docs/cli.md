@@ -68,6 +68,8 @@ options not repeated here.
 - [amq thread settle](#amq-thread-settle)
 - [amq owner list](#amq-owner-list)
 - [amq owner watch](#amq-owner-watch)
+- [amq owner follow](#amq-owner-follow)
+- [amq owner unfollow](#amq-owner-unfollow)
 - [amq owner answer](#amq-owner-answer)
 - [amq gate check](#amq-gate-check)
 - [amq gate status](#amq-gate-status)
@@ -155,7 +157,7 @@ Commands:
   read         Read a message by id
   instruction  Read owner instructions and terminal evidence
   thread       View a thread
-  owner        List, watch and answer what waits on the owner
+  owner        List, watch, answer and follow what waits on the owner
   trace        Join current evidence for a message
   gate         Classify one-way tool calls
   permissions  Inspect and decide permission-learning patterns
@@ -625,12 +627,14 @@ Subcommands:
 
 ```text
 $ amq owner --help
-amq owner - List, watch and answer what waits on the owner
+amq owner - List, watch, answer and follow what waits on the owner
 
 Subcommands:
-  list    List open requests owed by the owner in every session
-  watch   Print the owner's open requests, then a line for each change
-  answer  Answer a question or review request by option number, label or text
+  list      List open requests owed by the owner in every session
+  watch     Print the owner's open requests, then a line for each change
+  follow    List follows or follow a request or agent promise
+  unfollow  End a follow with its result, or stop it
+  answer    Answer a question or review request by option number, label or text
 
 Use "amq owner <subcommand> --help" for details.
 ```
@@ -748,7 +752,8 @@ obligation whose opener keeps a copy, and a remote file that
 unread mail or such a message names as
 [image: <path>] are never removed, and nothing is removed unless you run
 this command. Messages labeled pinned, standing-order, or standing-order-withdrawn,
-and their direct referrers stay until removed by hand.
+and their direct referrers stay until removed by hand. Follow/end records and
+the request, closing and replacement evidence of a live follow also stay.
 A size bound can remove an image an agent has not opened
 yet when no unread or open message names it.
 Raw native-capture evidence follows its enabled seat policy. Ordinary
@@ -843,7 +848,7 @@ Agent rules:
 
 Options:
   -for-turn
-        Receive for an agent turn: urgent, then other wake-eligible, then passive mail, ordered before --limit; full bodies, a compact digest for passive mail, the remaining counts, and clocks for up to five requests owed
+        Receive for an agent turn: urgent, then other wake-eligible, then passive mail, ordered before --limit; full bodies, a compact digest for passive mail, the remaining counts, clocks for up to five requests owed, and every open follow subject promise
   -ignore-session-pin
         With explicit --root, ignore a conflicting AM_SESSION pin
   -include-body
@@ -2443,6 +2448,53 @@ Options:
         Compute the list this often also when no folder changed (default 5m0s)
   -root string
         Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
+## amq owner follow
+
+```text
+$ amq owner follow --help
+Usage:
+  amq owner follow [--json] [<request id> | --subject <text>]
+
+With no id or subject, list follows. Following an open request again is idempotent, including after replacement.
+Only an agent may create a subject promise. The follow is a passive pinned status to user; its target is not in refs.
+
+Options:
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+  -subject string
+        Promise text; the calling agent owes the result
+```
+
+## amq owner unfollow
+
+```text
+$ amq owner unfollow --help
+Usage:
+  amq owner unfollow [--stop] [--json] <follow id>
+
+Without --stop, end a follow whose proved result is on the screen. Only the project-less owner user may write an end.
+An already ended follow is left unchanged. Stop also works when the state is cannot_tell.
+The end is written and proved in the follow writer's queue root.
+
+Options:
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -stop
+        Stop without naming a result; works in every state
   -strict
         Error on unknown handles (default: send and reply warn)
 ```

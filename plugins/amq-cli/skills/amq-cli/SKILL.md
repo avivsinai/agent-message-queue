@@ -49,6 +49,13 @@ Use the first case that applies:
 - When the one-way gate covers an action, run the command and let the gate ask: do not ask first in a message, never print or open the board URL, and never take a sentence in a chat as an owner proof.
 - When a `--follow-up` clock expires with no answer on the thread, take the default (a 24h `ruling` stands) and close with `--kind decision --labels closed`. If you hear the owner's answer outside AMQ, close the question (or relay it to the asking session).
 
+## Tell me when done
+
+- `amq owner follow` lists follows. `amq owner follow <request-id>` follows a request; repeating it while the follow is live is idempotent, including after request replacement. `amq owner follow --subject "<promise>"` lets an agent remember a chat promise that has no AMQ request; only an agent may create that form.
+- A follow is not another work request and never counts in "N wait on you." `amq drain --for-turn` prints every open subject promise outside the five-request and 14-day cutoffs. Keep the promise with `amq reply --id <follow-id> --kind status --labels done --notify passive --body "<result>"` (or label `withdrawn`).
+- The owner ends a proved result with `amq owner unfollow <follow-id>` (Got it), or ends any state without naming a result with `amq owner unfollow --stop <follow-id>` (Stop). Only the project-less `user` may end; an ended follow stays ended after cleanup.
+- States are `following`, `result`, `ended`, and `cannot_tell`. A valid end is final. Unreadable or conflicting decisive evidence gives `cannot_tell`; it never invents a result.
+
 ## Safety and delivery boundaries
 
 - **Delivery proof:** A wake is attention, not consumption proof; use `receipts` or `--wait-for drained` when proof matters (`drained` proves ingestion, not completion). Apply a revision only to the request it identifies, using the requester's latest applicable instruction and the owner's authorization.

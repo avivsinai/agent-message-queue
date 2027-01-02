@@ -67,6 +67,24 @@ The first line is the snapshot: what `amq owner list --json` prints, with
   must not repeat a notice keeps its own record of what it sent.
 - The watch stops when its output closes.
 
+## Follows are not requests
+
+`amq owner follow` lists durable "tell me when done" records. They do not
+change `amq owner list`, `amq owner watch`, or the number of requests that
+wait on the owner. Follow a request with `amq owner follow <request-id>`;
+repeating the command while that follow is live returns the existing record.
+An agent can remember a promise made outside AMQ with
+`amq owner follow --subject "<promise>"` and sees it on every
+`amq drain --for-turn` until its own direct `done` or `withdrawn` reply.
+
+A follow is `following`, `result`, `ended`, or `cannot_tell`. Request
+replacement resolves before its result; with several parts, the last closing
+message is the result. The owner uses `amq owner unfollow <follow-id>` for Got
+it, or `amq owner unfollow --stop <follow-id>` to stop without a result. Only
+project-less `user` can write the end. Request-follow ends go to `user`; subject-promise ends go to the promising agent. Both are written and proved in the follow writer's queue root. Cleanup keeps the records a live follow
+needs and always keeps a checked follow/end pair. Unreadable or conflicting
+decisive evidence keeps the state `cannot_tell` rather than guessing.
+
 ## Example: a menu-bar count
 
 A menu-bar host such as SwiftBar runs a script on a schedule and shows the

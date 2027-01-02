@@ -63,6 +63,12 @@ Notes:
 - `amq drain --for-turn` writes the same `drained` receipt for a passive message it shows as a digest: the consumer ingested the original, which stays in `inbox/cur`, and received its compact representation. Neither the receipt nor the digest proves that the model read every byte of the body or did the work.
 - `amq send`, `amq reply`, `amq handoff`, and `amq dispatch` check outgoing bodies with the same shared secret patterns used for redaction. `amq thread settle` and `amq instruction resolve` apply the same check to reason text. A match warns on stderr with only the pattern kind and one-based line number, never the matched text; delivery continues and the text is not redacted. The scope is message bodies and these two reason flags, not subjects, notes, or context.
 
+## Follow records
+
+`amq owner follow` writes a passive, pinned `status` to `user` on a unique `follow/<id>` thread. Its `context.follow` is `{"for":"user","target":"<request-id>"}` or `{"for":"user","subject":"<promise>"}`. The target is not in `refs`, so the follow does not close or change the request. An agent keeps a subject promise by a direct reply to the follow whose last ref is the follow id and whose labels include `done` or `withdrawn`.
+
+`amq owner unfollow` writes the owner's end on the follow's thread with `context.follow` `{"end":"<follow-id>","result":"<result-id>"}`; Stop omits `result`. Only project-less `user` may write an end. A request-follow end goes to `user`; a subject-promise end goes to the promising agent. Both are written and proved in the follow writer's queue root. Follow and end records are immutable: no edit or delete makes an ended follow live again. A follow, end, or agent's own result counts only from the writer's own sent copy; differing copies or unreadable decisive evidence produce `cannot_tell`.
+
 ## Delivery results
 
 For `amq send --json` and `amq reply --json`, a failed delivery with any committed recipient still prints one result and returns its nonzero error.

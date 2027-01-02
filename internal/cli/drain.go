@@ -24,7 +24,7 @@ func runDrain(args []string) error {
 	common := addCommonFlags(fs)
 	limitFlag := fs.Int("limit", 20, "Max messages to drain (0 = no limit)")
 	includeBodyFlag := fs.Bool("include-body", false, "Include message body in output")
-	forTurnFlag := fs.Bool("for-turn", false, "Receive for an agent turn: urgent, then other wake-eligible, then passive mail, ordered before --limit; full bodies, a compact digest for passive mail, the remaining counts, and clocks for up to five requests owed")
+	forTurnFlag := fs.Bool("for-turn", false, "Receive for an agent turn: urgent, then other wake-eligible, then passive mail, ordered before --limit; full bodies, a compact digest for passive mail, the remaining counts, clocks for up to five requests owed, and every open follow subject promise")
 	sessionFlag := fs.String("session", "", "Target session under the resolved base root")
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
 
@@ -110,16 +110,28 @@ func runDrain(args []string) error {
 			route = append(route, "--ignore-session-pin")
 		}
 		items, rest, err := drainForTurnItems(deliveryRoot, root, common.Me, *limitFlag, validator)
-		return finishDrainBatch(deliveryRoot, root, common.Me, true, items, err, func(items []inboxItem) error {
+		return finishForTurnBatch(deliveryRoot, root, common.Me, items, err, func(items []inboxItem) error {
 			now := time.Now()
-			owed, clockErr := turnOwed(deliveryRoot, common.Me, threadOpenScanRoot(root).Session, now)
-			return errors.Join(outputForTurn(common.JSON, common.Me, route, items, rest, owed, now), clockErr)
+			owed, promises, clockErr := turnOwedWithPromises(deliveryRoot, common.Me, threadOpenScanRoot(root).Session, now)
+			return errors.Join(outputForTurn(common.JSON, common.Me, route, items, rest, owed, now, promises), clockErr)
 		})
 	}
 	items, err := drainInboxItems(deliveryRoot, root, common.Me, *includeBodyFlag, *limitFlag, validator)
 	return finishDrainBatch(deliveryRoot, root, common.Me, common.JSON, items, err, func(items []inboxItem) error {
 		return outputDrainItems(common.JSON, common.Me, *includeBodyFlag, items)
 	})
+}
+
+func finishForTurnBatch(deliveryRoot *fsq.DeliveryRoot, root, me string, items []inboxItem, drainErr error, write func([]inboxItem) error) error {
+	if len(items) == 0 && drainErr != nil {
+		var repairErr *receipt.RepairError
+		if !errors.As(drainErr, &repairErr) {
+			// A mailbox failure does not erase a promise already proved by the
+			// project scan. Print the turn state, then return the drain failure.
+			return errors.Join(drainErr, write(items))
+		}
+	}
+	return finishDrainBatch(deliveryRoot, root, me, true, items, drainErr, write)
 }
 
 // finishDrainBatch reports a drain batch through write, which also prints the
