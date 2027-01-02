@@ -840,6 +840,12 @@ func (state setupState) preview() (setupPreview, error) {
 }
 
 func setupPreviewDigest(preview setupPreview) (string, error) {
+	// Seat identity is launch evidence, not execution authority. Keep it out
+	// of the approval digest while the preview itself carries it.
+	digestAgents := slices.Clone(preview.Agents)
+	for i := range digestAgents {
+		digestAgents[i].LaunchRole = ""
+	}
 	canonical, err := json.Marshal(struct {
 		Version            int                         `json:"version"`
 		ProjectRoot        string                      `json:"project_root"`
@@ -857,7 +863,7 @@ func setupPreviewDigest(preview setupPreview) (string, error) {
 		Changes      []setupChange `json:"changes"`
 	}{
 		Version: 2, ProjectRoot: preview.ProjectRoot, QueueRoot: preview.QueueRoot,
-		DefaultSession: preview.DefaultSession, Agents: preview.Agents, External: preview.External, Layout: preview.Layout,
+		DefaultSession: preview.DefaultSession, Agents: digestAgents, External: preview.External, Layout: preview.Layout,
 		Named: preview.Named, RecoverExitedSeats: preview.RecoverExitedSeats,
 		LauncherPreference: preview.LauncherPreference, Changes: preview.Changes,
 	})

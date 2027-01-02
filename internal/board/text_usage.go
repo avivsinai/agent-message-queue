@@ -587,6 +587,12 @@ const unmarkedSessions = "sessions with no account mark"
 
 const claudeNoWindowNumbers = "No 5-hour or weekly limits were reported for this account. Some Claude accounts report no numbers even when the status line is connected."
 
+// claudeEmptyReports says that the relay works and the numbers are missing. It
+// holds only for a fresh report: a saved view can outlive its evidence.
+func claudeEmptyReports(since, now time.Time) string {
+	return "Claude has reported for this account without 5-hour or weekly limit numbers since " + resetTime(since, now) + ". The status line is connected. Some Claude accounts report no numbers."
+}
+
 // limitsLine prints an account's limits. Unknown is a word with its
 // reason, never a blank; the reason's raw words are mapped by
 // limitFactSentence. App-server readings are dated once, at the end. The
@@ -708,6 +714,8 @@ func limitSentence(l usage.Limit, bucket, harness string, now time.Time) string 
 // report and the work since.
 func limitFactSentence(l usage.Limit, harness string, now time.Time) string {
 	switch {
+	case l.Kind == "unknown" && harness == usage.Claude && !l.Since.IsZero() && capFresh(&l, now):
+		return claudeEmptyReports(l.Since, now)
 	case l.Kind == "unknown" && strings.Contains(l.Reason, "windows not reported"):
 		if harness == usage.Claude {
 			return claudeNoWindowNumbers

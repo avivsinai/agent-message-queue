@@ -121,7 +121,7 @@ func TestDecodeTeamCreatePlanV0279Goldens(t *testing.T) {
 // keep one child-process check of the board-to-setup boundary for released no-key actions.
 func TestTeamCreateResumesLegacySetupPreview(t *testing.T) {
 	f := newTeamCreateTestEnvWithMode(t, "")
-	fleet, data, err := legacyTeamFleet(f.request, f.plan.Repository)
+	fleet, data, err := teamFleetForm(f.request, f.plan.Repository, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

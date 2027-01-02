@@ -57,7 +57,7 @@ Example lines, with made-up values:
 - `open` is the number of requests that wait. `blocking` counts those that
   block work. An older request counts in `open`, not in `blocking`. `followed`
   counts proved follow results that are not ended. It is separate from `open`.
-  The `follows` list uses the same records as `amq owner follow list --json`,
+  The `follows` list uses the same records as `amq owner follow --json`,
   but includes only `result` rows; `following`, `ended` and `cannot_tell` are
   excluded.
 - The snapshot gives coverage in `coverage.complete`, each later line in

@@ -95,7 +95,7 @@
 .inbox-list > .answered-more > .detail-content > article { margin: 0; border-top: 1px solid var(--row-line); }
 .item-body { padding: 12px var(--item-pad) var(--item-pad); }
 .item-body > .question-text { max-width: 66ch; margin: 0; }
-.item-body > .question-text + .question-text { margin-top: 12px; }
+.item-body > :is(.question-text, .options) + .question-text { margin-top: 12px; }
 .question-cut { margin: 6px 0 0; font-size: 13px; }
 .item-stake { max-width: 66ch; margin: 12px 0 0; color: var(--body); }
 .item-stake strong { color: var(--ink); font-weight: 600; }

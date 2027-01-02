@@ -84,6 +84,53 @@ func TestInboxQuestionShowsFullBodyAndBoundedThread(t *testing.T) {
 	}
 }
 
+func TestOwnerTodoShowsFullBody(t *testing.T) {
+	todo := requestMessage("owner-todo", format.KindTodo, "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
+	todo.Body = "Check the answered card.\nKeep the chosen option visible.\nShow every option.\nKeep the answer note.\nPreserve the other lines.\n<script>alert('no')</script>"
+	m := requestSnapshot(todo).Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Items) != 1 || m.Inbox.Items[0].Body != todo.Body {
+		t.Fatalf("owner todo body = %+v", m.Inbox.Items)
+	}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Review finding: an owner todo showed only its summary, hiding the work
+	// the owner had to do. The card keeps the whole body and escapes it.
+	for _, want := range []string{"Check the answered card.", "Preserve the other lines.", "&lt;script&gt;alert(&#39;no&#39;)&lt;/script&gt;", "<summary>Read the whole task</summary>"} {
+		if !strings.Contains(page.String(), want) {
+			t.Errorf("owner todo page lacks %q", want)
+		}
+	}
+	if strings.Contains(page.String(), "<script>alert('no')</script>") {
+		t.Fatal("owner todo body was rendered as markup")
+	}
+}
+
+func TestOwnerTodoBodyStaysOutOfJSON(t *testing.T) {
+	todo := requestMessage("owner-todo-json", format.KindTodo, "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
+	todo.Body = "Page-only task text."
+	m := requestSnapshot(todo).Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Items) != 1 || m.Inbox.Items[0].Body != todo.Body {
+		t.Fatalf("owner todo page body = %+v", m.Inbox.Items)
+	}
+	raw, err := json.Marshal(m.Inbox.Items[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	// Review finding: adding the page body also changed the released JSON
+	// shape. Todo text stays page-only and the machine face keeps its old fields.
+	for _, key := range []string{"body", "body_cut"} {
+		if _, found := fields[key]; found {
+			t.Errorf("owner todo JSON gained %q: %s", key, raw)
+		}
+	}
+}
+
 // Question and review bodies have a hard display bound and never present the
 // truncated text as the complete message. A review card shows its whole
 // request and thread before Approve, as a question card does.

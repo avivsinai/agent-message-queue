@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/ownerask"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 )
@@ -202,9 +203,18 @@ type pageAnswered struct {
 	ReadAt, ReadAge         string
 	Read                    *Action
 	SettledInChat           bool
+	Body, BodyLede          string
+	BodyCut, BodyLong       bool
+	Options                 []pageAnsweredOption
+	AnswerNote              string
 	// Thread is the question's thread, which the row draws when it opens.
 	Thread      []pageOwnerThreadMessage
 	ThreadOlder int
+}
+
+type pageAnsweredOption struct {
+	Label  string
+	Chosen bool
 }
 
 // answeredViewLimit is how many answers the Answered list shows open.
@@ -290,6 +300,7 @@ type pageInboxItem struct {
 	GateExternal, PermissionLearning bool
 	ID, Prefix, Title, Summary       string
 	Body                             string
+	BodyNoun                         string
 	BodyCut, BodyLong                bool
 	// BodyLede is the start of a long body: the card shows four lines of it
 	// and opens the whole text on a press.
@@ -728,7 +739,24 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	}
 	lastAnswer := ""
 	for _, it := range inbox.Answered {
-		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), AnsweredAge: age(now.Sub(it.AnsweredAt)) + " ago", Read: it.Read, SettledInChat: it.settledInChat, Thread: pageThread(it.thread), ThreadOlder: it.threadOlder}
+		thread := it.thread
+		// The thread keeps only what the row does not already show whole: not
+		// the question, and not an answer whose words are its line and note.
+		shown := strings.Join(strings.Fields(it.Answer+"\n"+it.answerNote), " ")
+		thread = slices.DeleteFunc(slices.Clone(thread), func(message OwnerThreadMessage) bool {
+			return it.body != "" && message.key == it.bodyKey ||
+				message.key == it.ID && !message.BodyCut && strings.Join(strings.Fields(message.Body), " ") == shown
+		})
+		if len(thread) == 0 && len(it.thread) > 0 && it.threadOlder == 0 {
+			it.Read = nil
+		}
+		chosen, _ := ownerask.DecisionLabel(it.options, firstLine(it.Answer))
+		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), AnsweredAge: age(now.Sub(it.AnsweredAt)) + " ago", Read: it.Read, SettledInChat: it.settledInChat, Thread: pageThread(thread), ThreadOlder: it.threadOlder,
+			Body: it.body, BodyCut: it.bodyCut, AnswerNote: clean(it.answerNote)}
+		pa.BodyLede, pa.BodyLong = questionLede(it.body)
+		for _, option := range it.options {
+			pa.Options = append(pa.Options, pageAnsweredOption{Label: clean(option.Label), Chosen: option.Label == chosen})
+		}
 		if !it.journalOnly {
 			pa.ReadStatus = "Delivered, not read yet"
 			if pa.From != "" {
@@ -873,6 +901,13 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		pi.Door = DoorOneWay
 	}
 	pi.BodyLede, pi.BodyLong = questionLede(it.Body)
+	pi.BodyNoun = "question"
+	switch it.Kind {
+	case format.KindReviewRequest:
+		pi.BodyNoun = "request"
+	case format.KindTodo:
+		pi.BodyNoun = "task"
+	}
 	pi.Thread = pageThread(it.Thread)
 	if it.teamRequest != nil {
 		pi.AnswerAction = ActionTeamCreate

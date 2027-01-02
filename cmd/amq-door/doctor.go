@@ -174,6 +174,12 @@ func runDoctorChecks(ctx context.Context, cfg *edgeConfig, withConfig bool, runn
 		}
 	}
 
+	for _, name := range []string{"amq", "amq-door", "amq-link", "amq-bridge"} {
+		if check, ok := shadowedTool(name); ok {
+			add(check)
+		}
+	}
+
 	if withConfig {
 		for _, tool := range requiredToolsForEdge(cfg) {
 			if _, err := runner.LookPath(tool); err != nil {
@@ -212,25 +218,55 @@ func runDoctorChecks(ctx context.Context, cfg *edgeConfig, withConfig bool, runn
 		}
 	}
 
-	authCheck, tlsVersion := probeAuthServerMetadata(ctx, cfg.Origin, client)
-	add(authCheck)
-	if tlsVersion != 0 {
-		status := checkPass
-		detail := tlsVersionName(tlsVersion)
-		if tlsVersion < tls.VersionTLS13 {
-			status = checkWarn
-			detail = fmt.Sprintf("%s (TLS 1.3 recommended)", tlsVersionName(tlsVersion))
+	// Each endpoint may negotiate a different connection, especially a relay
+	// behind its own proxy. Only report what this probe actually observed.
+	addProbe := func(check doctorCheck, state *tls.ConnectionState) {
+		add(check)
+		if state == nil && check.Status == checkFail {
+			return
 		}
-		add(doctorCheck{Name: "tls", Status: status, Code: "ok", Detail: detail})
+		name := check.Name + "_tls"
+		if check.Name == "oauth_authorization_server" {
+			name = "tls" // Preserve the original discovery check name.
+		}
+		add(probeTLS(name, state))
 	}
-	add(probeProtectedResourceMetadata(ctx, cfg.Origin, client))
-	add(probeMCPUnauthenticated(ctx, cfg.Origin, client))
-
+	addProbe(probeAuthServerMetadata(ctx, cfg.Origin, client))
+	addProbe(probeProtectedResourceMetadata(ctx, cfg.Origin, client))
+	addProbe(probeMCPUnauthenticated(ctx, cfg.Origin, client))
 	if cfg.RelayOrigin != "" {
-		add(probeRelayEndpoint(ctx, cfg.RelayOrigin, client))
+		addProbe(probeRelayEndpoint(ctx, cfg.RelayOrigin, client))
 	}
 
 	return report
+}
+
+// Inspect PATH without running an unselected executable. Repeated entries,
+// symlinks and hard links to the same installation are harmless.
+func shadowedTool(name string) (doctorCheck, bool) {
+	selected, err := exec.LookPath(name)
+	if err != nil {
+		return doctorCheck{}, false
+	}
+	first, err := os.Stat(selected)
+	if err != nil {
+		return doctorCheck{}, false
+	}
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		path, err := exec.LookPath(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		if info, err := os.Stat(path); err == nil && !os.SameFile(first, info) {
+			return doctorCheck{Name: "path:" + name, Status: checkWarn, Code: "shadowed_tool",
+				Detail:   fmt.Sprintf("PATH selects %s before %s", selected, path),
+				NextStep: "put the intended installation first on PATH and rerun doctor"}, true
+		}
+	}
+	return doctorCheck{}, false
 }
 
 func probeTransport(ctx context.Context, cfg *edgeConfig, runner commandRunner) doctorCheck {
@@ -321,31 +357,40 @@ func probeLocalBridgeStatus(ctx context.Context, cfg *edgeConfig, runner command
 	return doctorCheck{Name: "bridge_status", Status: checkPass, Code: "ok", Detail: "bridge status OK"}
 }
 
-func httpGetBounded(ctx context.Context, client *http.Client, rawURL string, headers map[string]string) (int, []byte, uint16, error) {
+func probeTLS(name string, state *tls.ConnectionState) doctorCheck {
+	check := doctorCheck{Name: name, Status: checkFail, Code: "hybrid_tls_required",
+		Detail:   "TLS negotiation unavailable",
+		NextStep: "enable TLS 1.3 with X25519MLKEM768 on the public TLS terminator and rerun doctor"}
+	if state != nil {
+		check.Detail = tlsVersionName(state.Version) + " " + curveName(state.CurveID)
+		if state.Version == tls.VersionTLS13 && state.CurveID == tls.X25519MLKEM768 {
+			check.Status, check.Code, check.NextStep = checkPass, "ok", ""
+		}
+	}
+	return check
+}
+
+func httpGetBounded(ctx context.Context, client *http.Client, rawURL string, headers map[string]string) (int, []byte, *tls.ConnectionState, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return 0, nil, 0, err
+		return 0, nil, nil, err
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, 0, err
+		return 0, nil, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	var tlsVersion uint16
-	if resp.TLS != nil {
-		tlsVersion = resp.TLS.Version
-	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, probeMaxBytes+1))
 	if err != nil {
-		return resp.StatusCode, nil, tlsVersion, err
+		return resp.StatusCode, nil, resp.TLS, err
 	}
 	if len(body) > probeMaxBytes {
-		return resp.StatusCode, nil, tlsVersion, errors.New("response exceeded 64 KiB limit")
+		return resp.StatusCode, nil, resp.TLS, errors.New("response exceeded 64 KiB limit")
 	}
-	return resp.StatusCode, body, tlsVersion, nil
+	return resp.StatusCode, body, resp.TLS, nil
 }
 
 func classifyHTTPError(err error) string {
@@ -356,14 +401,14 @@ func classifyHTTPError(err error) string {
 	return "network_error"
 }
 
-func probeAuthServerMetadata(ctx context.Context, origin string, client *http.Client) (doctorCheck, uint16) {
+func probeAuthServerMetadata(ctx context.Context, origin string, client *http.Client) (doctorCheck, *tls.ConnectionState) {
 	const name = "oauth_authorization_server"
-	code, body, tlsVer, err := httpGetBounded(ctx, client, origin+"/.well-known/oauth-authorization-server", nil)
+	code, body, state, err := httpGetBounded(ctx, client, origin+"/.well-known/oauth-authorization-server", nil)
 	if err != nil {
-		return doctorCheck{Name: name, Status: checkFail, Code: classifyHTTPError(err), Detail: err.Error()}, tlsVer
+		return doctorCheck{Name: name, Status: checkFail, Code: classifyHTTPError(err), Detail: err.Error()}, state
 	}
 	if code != http.StatusOK {
-		return doctorCheck{Name: name, Status: checkFail, Code: "http_error", Detail: fmt.Sprintf("expected HTTP 200, got %d", code)}, tlsVer
+		return doctorCheck{Name: name, Status: checkFail, Code: "http_error", Detail: fmt.Sprintf("expected HTTP 200, got %d", code)}, state
 	}
 	var meta struct {
 		Issuer                string   `json:"issuer"`
@@ -373,7 +418,7 @@ func probeAuthServerMetadata(ctx context.Context, origin string, client *http.Cl
 		CodeChallengeMethods  []string `json:"code_challenge_methods_supported"`
 	}
 	if err := json.Unmarshal(body, &meta); err != nil {
-		return doctorCheck{Name: name, Status: checkFail, Code: "invalid_metadata", Detail: fmt.Sprintf("invalid JSON: %v", err)}, tlsVer
+		return doctorCheck{Name: name, Status: checkFail, Code: "invalid_metadata", Detail: fmt.Sprintf("invalid JSON: %v", err)}, state
 	}
 	if meta.Issuer != origin {
 		return doctorCheck{
@@ -382,7 +427,7 @@ func probeAuthServerMetadata(ctx context.Context, origin string, client *http.Cl
 			Code:     "issuer_mismatch",
 			Detail:   fmt.Sprintf("issuer %q does not match origin %q", meta.Issuer, origin),
 			NextStep: "ensure reverse proxy preserves the Host header and door origin matches the public URL",
-		}, tlsVer
+		}, state
 	}
 	if meta.AuthorizationEndpoint != origin+"/authorize" || meta.TokenEndpoint != origin+"/token" {
 		return doctorCheck{
@@ -390,7 +435,7 @@ func probeAuthServerMetadata(ctx context.Context, origin string, client *http.Cl
 			Status: checkFail,
 			Code:   "endpoint_mismatch",
 			Detail: "authorization_endpoint or token_endpoint does not match origin",
-		}, tlsVer
+		}, state
 	}
 	if !slices.Contains(meta.CodeChallengeMethods, "S256") {
 		return doctorCheck{
@@ -398,7 +443,7 @@ func probeAuthServerMetadata(ctx context.Context, origin string, client *http.Cl
 			Status: checkFail,
 			Code:   "pkce_missing",
 			Detail: "code_challenge_methods_supported must include S256",
-		}, tlsVer
+		}, state
 	}
 	regNote := "dynamic registration disabled"
 	if meta.RegistrationEndpoint != "" {
@@ -408,28 +453,28 @@ func probeAuthServerMetadata(ctx context.Context, origin string, client *http.Cl
 				Status: checkFail,
 				Code:   "endpoint_mismatch",
 				Detail: "registration_endpoint does not match origin",
-			}, tlsVer
+			}, state
 		}
 		regNote = "dynamic registration enabled"
 	}
-	return doctorCheck{Name: name, Status: checkPass, Code: "ok", Detail: fmt.Sprintf("issuer and PKCE S256 valid (%s)", regNote)}, tlsVer
+	return doctorCheck{Name: name, Status: checkPass, Code: "ok", Detail: fmt.Sprintf("issuer and PKCE S256 valid (%s)", regNote)}, state
 }
 
-func probeProtectedResourceMetadata(ctx context.Context, origin string, client *http.Client) doctorCheck {
+func probeProtectedResourceMetadata(ctx context.Context, origin string, client *http.Client) (doctorCheck, *tls.ConnectionState) {
 	const name = "oauth_protected_resource"
-	code, body, _, err := httpGetBounded(ctx, client, origin+"/.well-known/oauth-protected-resource", nil)
+	code, body, state, err := httpGetBounded(ctx, client, origin+"/.well-known/oauth-protected-resource", nil)
 	if err != nil {
-		return doctorCheck{Name: name, Status: checkFail, Code: classifyHTTPError(err), Detail: err.Error()}
+		return doctorCheck{Name: name, Status: checkFail, Code: classifyHTTPError(err), Detail: err.Error()}, state
 	}
 	if code != http.StatusOK {
-		return doctorCheck{Name: name, Status: checkFail, Code: "http_error", Detail: fmt.Sprintf("expected HTTP 200, got %d", code)}
+		return doctorCheck{Name: name, Status: checkFail, Code: "http_error", Detail: fmt.Sprintf("expected HTTP 200, got %d", code)}, state
 	}
 	var meta struct {
 		Resource             string   `json:"resource"`
 		AuthorizationServers []string `json:"authorization_servers"`
 	}
 	if err := json.Unmarshal(body, &meta); err != nil {
-		return doctorCheck{Name: name, Status: checkFail, Code: "invalid_metadata", Detail: fmt.Sprintf("invalid JSON: %v", err)}
+		return doctorCheck{Name: name, Status: checkFail, Code: "invalid_metadata", Detail: fmt.Sprintf("invalid JSON: %v", err)}, state
 	}
 	if meta.Resource != origin+mcpPath || !slices.Equal(meta.AuthorizationServers, []string{origin}) {
 		return doctorCheck{
@@ -437,16 +482,16 @@ func probeProtectedResourceMetadata(ctx context.Context, origin string, client *
 			Status: checkFail,
 			Code:   "resource_mismatch",
 			Detail: fmt.Sprintf("resource=%q authorization_servers=%v do not match %s", meta.Resource, meta.AuthorizationServers, origin),
-		}
+		}, state
 	}
-	return doctorCheck{Name: name, Status: checkPass, Code: "ok", Detail: "resource and authorization server valid"}
+	return doctorCheck{Name: name, Status: checkPass, Code: "ok", Detail: "resource and authorization server valid"}, state
 }
 
-func probeMCPUnauthenticated(ctx context.Context, origin string, client *http.Client) doctorCheck {
+func probeMCPUnauthenticated(ctx context.Context, origin string, client *http.Client) (doctorCheck, *tls.ConnectionState) {
 	const name = "mcp_unauthenticated"
-	code, _, _, err := httpGetBounded(ctx, client, origin+mcpPath, nil)
+	code, _, state, err := httpGetBounded(ctx, client, origin+mcpPath, nil)
 	if err != nil {
-		return doctorCheck{Name: name, Status: checkFail, Code: classifyHTTPError(err), Detail: err.Error()}
+		return doctorCheck{Name: name, Status: checkFail, Code: classifyHTTPError(err), Detail: err.Error()}, state
 	}
 	if code != http.StatusUnauthorized {
 		return doctorCheck{
@@ -455,12 +500,12 @@ func probeMCPUnauthenticated(ctx context.Context, origin string, client *http.Cl
 			Code:     "mcp_not_401",
 			Detail:   fmt.Sprintf("expected HTTP 401 on unauthenticated /mcp, got %d", code),
 			NextStep: "verify edge routing sends /mcp directly to amq-door without bypassing bearer auth",
-		}
+		}, state
 	}
-	return doctorCheck{Name: name, Status: checkPass, Code: "ok", Detail: "unauthenticated /mcp refused with 401"}
+	return doctorCheck{Name: name, Status: checkPass, Code: "ok", Detail: "unauthenticated /mcp refused with 401"}, state
 }
 
-func probeRelayEndpoint(ctx context.Context, relayOrigin string, client *http.Client) doctorCheck {
+func probeRelayEndpoint(ctx context.Context, relayOrigin string, client *http.Client) (doctorCheck, *tls.ConnectionState) {
 	const name = "relay_endpoint"
 	key := make([]byte, 16)
 	_, _ = rand.Read(key)
@@ -470,15 +515,15 @@ func probeRelayEndpoint(ctx context.Context, relayOrigin string, client *http.Cl
 		"Sec-WebSocket-Version": "13",
 		"Sec-WebSocket-Key":     base64.StdEncoding.EncodeToString(key),
 	}
-	code, _, _, err := httpGetBounded(ctx, client, relayOrigin+"/", headers)
+	code, _, state, err := httpGetBounded(ctx, client, relayOrigin+"/", headers)
 	if err != nil {
-		return doctorCheck{Name: name, Status: checkFail, Code: classifyHTTPError(err), Detail: err.Error()}
+		return doctorCheck{Name: name, Status: checkFail, Code: classifyHTTPError(err), Detail: err.Error()}, state
 	}
 	switch code {
 	case http.StatusSwitchingProtocols:
-		return doctorCheck{Name: name, Status: checkPass, Code: "ok", Detail: "TLS and WebSocket upgrade succeeded (101)"}
+		return doctorCheck{Name: name, Status: checkPass, Code: "ok", Detail: "TLS and WebSocket upgrade succeeded (101)"}, state
 	case http.StatusBadRequest, http.StatusUpgradeRequired:
-		return doctorCheck{Name: name, Status: checkPass, Code: "ok", Detail: fmt.Sprintf("TLS and relay origin reachable (HTTP %d)", code)}
+		return doctorCheck{Name: name, Status: checkPass, Code: "ok", Detail: fmt.Sprintf("TLS and relay origin reachable (HTTP %d)", code)}, state
 	default:
 		return doctorCheck{
 			Name:     name,
@@ -486,7 +531,7 @@ func probeRelayEndpoint(ctx context.Context, relayOrigin string, client *http.Cl
 			Code:     "relay_unreachable",
 			Detail:   fmt.Sprintf("unexpected relay response HTTP %d", code),
 			NextStep: "verify relay service, origin TLS certificate, and tunnel ingress",
-		}
+		}, state
 	}
 }
 

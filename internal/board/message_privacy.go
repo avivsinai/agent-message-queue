@@ -354,6 +354,8 @@ func pageOwnerMessages(model *Model, messages []OwnerMessage) []OwnerMessage {
 func pageOwnerAnswered(model *Model, rows []AnsweredItem) []AnsweredItem {
 	rows = slices.Clone(rows)
 	for i := range rows {
+		rows[i].body = publicOwnerQuestionText(model, rows[i].body)
+		rows[i].answerNote = publicOwnerQuestionText(model, rows[i].answerNote)
 		rows[i].thread = slices.Clone(rows[i].thread)
 		for j := range rows[i].thread {
 			rows[i].thread[j].Body = publicOwnerQuestionText(model, rows[i].thread[j].Body)
