@@ -740,8 +740,15 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	lastAnswer := ""
 	for _, it := range inbox.Answered {
 		thread := it.thread
-		if it.body != "" {
-			thread = slices.DeleteFunc(slices.Clone(thread), func(message OwnerThreadMessage) bool { return message.key == it.bodyKey })
+		// The thread keeps only what the row does not already show whole: not
+		// the question, and not an answer whose words are its line and note.
+		shown := strings.Join(strings.Fields(it.Answer+"\n"+it.answerNote), " ")
+		thread = slices.DeleteFunc(slices.Clone(thread), func(message OwnerThreadMessage) bool {
+			return it.body != "" && message.key == it.bodyKey ||
+				message.key == it.ID && !message.BodyCut && strings.Join(strings.Fields(message.Body), " ") == shown
+		})
+		if len(thread) == 0 && len(it.thread) > 0 && it.threadOlder == 0 {
+			it.Read = nil
 		}
 		chosen, _ := ownerask.DecisionLabel(it.options, firstLine(it.Answer))
 		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), AnsweredAge: age(now.Sub(it.AnsweredAt)) + " ago", Read: it.Read, SettledInChat: it.settledInChat, Thread: pageThread(thread), ThreadOlder: it.threadOlder,

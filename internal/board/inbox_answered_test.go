@@ -173,7 +173,7 @@ func TestAnsweredRowWithoutThreadShowsDirectText(t *testing.T) {
 	}
 }
 
-func TestAnsweredRowDoesNotRepeatQuestionFromThread(t *testing.T) {
+func TestAnsweredRowDoesNotRepeatItsThread(t *testing.T) {
 	question := requestMessage("ask-once", format.KindQuestion, "p2p/lead__user", "lead", []string{reservedHuman}, "owner", requestNow.Add(-3*time.Hour))
 	question.Body = "Show this question once."
 	answer := requestMessage("answer-once", format.KindAnswer, question.Thread, reservedHuman, []string{"lead"}, "owner", requestNow.Add(-2*time.Hour), question.ID)
@@ -188,8 +188,10 @@ func TestAnsweredRowDoesNotRepeatQuestionFromThread(t *testing.T) {
 	if got := strings.Count(row, question.Body); got != 1 {
 		t.Errorf("question occurrences = %d, want 1:\n%s", got, row)
 	}
-	if !strings.Contains(row, `<p class="question-text">`+answer.Body+`</p>`) {
-		t.Errorf("retained answer is missing:\n%s", row)
+	// Review finding: the answer's line and note stood in the row and again in
+	// the thread below it.
+	if got := strings.Count(row, answer.Body); got != 1 {
+		t.Errorf("answer occurrences = %d, want 1:\n%s", got, row)
 	}
 }
 
@@ -324,10 +326,10 @@ func TestInboxKeepsOwnerAnswersAndTheirReadReceipt(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("answered rows on the page = %d, want 1", len(rows))
 	}
-	// The row says the answer and its read receipt, and opens on the thread:
-	// the question and the answer as text, with no terminal command to run.
+	// The row says the answer and its read receipt, and opens on the question
+	// and the earlier thread as text, with no terminal command to run.
 	for _, want := range []string{"subject ask", "You answered <b>Take the second option</b>", `Read by lead <time datetime="2026-11-01T11:00:00Z">1 h ago</time>`,
-		`<details class="item-details row-open"`, `<p class="question-text">body ask</p>`, `<p class="question-text">Take the second option</p>`} {
+		`<details class="item-details row-open"`, `<p class="question-text">body ask</p>`, `<p class="question-text">body old-answer</p>`} {
 		if !strings.Contains(rows[0], want) {
 			t.Errorf("the answered row lacks %q:\n%s", want, rows[0])
 		}
