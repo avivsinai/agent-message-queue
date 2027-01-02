@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -101,6 +102,25 @@ func teamDeclarationSnapshot(plan teamCreatePlan, replaced map[string]bool) ([]t
 		files = append(files, state)
 	}
 	return files, created, nil
+}
+
+func validateTeamDeclarationOnDisk(plan teamCreatePlan) error {
+	expected, err := teamDeclarationBytes(plan)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(plan.Repository.ProjectRoot)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	for _, name := range []string{".amq/launch.json", ".amq/launch.local.json"} {
+		actual, err := teamReadDeclaration(root, name)
+		if err != nil || !bytes.Equal(actual, expected[name]) {
+			return fmt.Errorf("team declaration %s changed after launch", name)
+		}
+	}
+	return nil
 }
 
 func validateTeamDeclarationFiles(plan teamCreatePlan) error {

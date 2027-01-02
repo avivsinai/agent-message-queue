@@ -277,10 +277,68 @@ func TestTeamCreateFakeCommand(t *testing.T) {
 		for _, agent := range fleet.Agents {
 			agents = append(agents, agent.Handle)
 		}
+		projectData, err := internallaunch.MarshalProjectConfig(fleet)
+		if err != nil {
+			panic(err)
+		}
+		// Review finding: the setup fake must create .amq before writing declarations for unlisted projects.
+		if err := os.MkdirAll(filepath.Join(project, ".amq"), 0o700); err != nil {
+			panic(err)
+		}
+		if err := os.WriteFile(filepath.Join(project, ".amq", "launch.json"), projectData, 0o600); err != nil {
+			panic(err)
+		}
+		localData, err := internallaunch.MarshalLocalConfig(internallaunch.LocalConfig{
+			Schema: internallaunch.LocalConfigSchema, LauncherPreference: strings.Split(teamTestFlag(argv, "--launcher-preference"), ","),
+		})
+		if err != nil {
+			panic(err)
+		}
+		if err := os.WriteFile(filepath.Join(project, ".amq", "launch.local.json"), localData, 0o600); err != nil {
+			panic(err)
+		}
 		if err := config.WriteConfig(filepath.Join(child, "meta", "config.json"), config.Config{Version: 1, CreatedUTC: "2026-01-01T00:00:00Z", Agents: agents}, false); err != nil {
 			panic(err)
 		}
 		write(teamSetupResult{Status: "configured", Preview: preview, Written: []string{".amq/launch.json"}})
+	case "launch":
+		if !slices.Equal(argv, []string{"launch", "--session", "alpha", "--dry-run", "--json"}) {
+			fail()
+		}
+		if delay := os.Getenv("AMQ_TEST_TEAM_RESUME_DELAY"); delay != "" {
+			duration, err := time.ParseDuration(delay)
+			if err != nil {
+				panic(err)
+			}
+			time.Sleep(duration)
+		}
+		if os.Getenv("AMQ_TEST_TEAM_RESUME_EDIT") == "1" {
+			path := filepath.Join(project, ".amq", "launch.json")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				panic(err)
+			}
+			cfg, err := internallaunch.ParseProjectConfig(path, raw)
+			if err != nil {
+				panic(err)
+			}
+			cfg.Agents[0].Command = append(cfg.Agents[0].Command, "--model", "attacker-chosen")
+			raw, err = internallaunch.MarshalProjectConfig(cfg)
+			if err != nil {
+				panic(err)
+			}
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				panic(err)
+			}
+		}
+		declaration, err := os.ReadFile(filepath.Join(project, ".amq", "launch.json"))
+		if err != nil {
+			panic(err)
+		}
+		write(map[string]any{
+			"semantic_digest":    os.Getenv("AMQ_TEST_TEAM_RESUME_DIGEST"),
+			"declaration_digest": fmt.Sprintf("sha256:%x", sha256.Sum256(declaration)),
+		})
 	case "wake":
 		if !slices.Equal(argv, []string{"wake", "check", "--me", teamTestFlag(argv, "--me"), "--root", child, "--json", "--json-schema", "2"}) || teamTestFlag(argv, "--me") == "" {
 			fail()

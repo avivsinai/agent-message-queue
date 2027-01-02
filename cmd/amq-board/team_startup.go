@@ -101,7 +101,8 @@ func checkTeamStartup(ctx context.Context, store board.Store, env board.Env, rec
 	}
 	status := probe(ctx, child, plan, operations.exec)
 	if status.state == teamSeatReady {
-		plan.Mission.Outcome, plan.Mission.OK, plan.Mission.Reason = "done", true, ""
+		plan.Mission.Outcome, plan.Mission.OK = "done", true
+		plan.Mission.Reason = teamResumeGrantWarning(ctx, store, env, plan, operations)
 		if err := teamSaveProgress(store, q, record.State, teamComplete, plan.Mission, plan); err != nil {
 			return teamIndeterminate(plan.Mission, store, plan.Request, record.State, "Startup was confirmed but completion could not be saved. Do not resend Mission", err)
 		}

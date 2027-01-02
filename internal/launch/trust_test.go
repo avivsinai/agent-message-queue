@@ -166,6 +166,10 @@ func TestSessionTrustCoversResumeInputAfterFreshLaunch(t *testing.T) {
 			if err != nil {
 				t.Fatalf("fresh session trust does not cover resume: %v", err)
 			}
+			// Normalization keeps the trust value, not the plan digest, stable across fresh and resume carriers.
+			if freshTrust.current != resumeTrust.current {
+				t.Fatalf("approved start and resume current digests differ: fresh=%s resume=%s", freshTrust.current, resumeTrust.current)
+			}
 			if _, ok, err := sessionStore.loadForDigests(resumeTrust.current, resumeTrust.exact); err != nil || !ok {
 				t.Fatalf("resumed plan not trusted after fresh launch: ok=%t current=%s fresh=%s exact=%s", ok, resumeTrust.current, freshTrust.current, resumeTrust.exact)
 			}

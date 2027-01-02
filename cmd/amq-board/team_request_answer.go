@@ -83,7 +83,11 @@ func submitTeamRequestAnswer(ctx context.Context, store board.Store, env board.E
 			result.Reason = reason
 			return result
 		}
-		result = runTeamMission(ctx, store, env, record, q, plan, teamCreateOperations{startup: startup})
+		operations := teamCreateOperations{startup: startup}
+		if grant, ok := q.ResumeGrant(request.Name); ok {
+			operations.resumeGrant = &grant
+		}
+		result = runTeamMission(ctx, store, env, record, q, plan, operations)
 		return finishTeamRequestResult(ctx, store, env, q, result)
 	}
 	cfg, warnings := loadConfig(env.Dir)
@@ -133,6 +137,9 @@ func submitTeamRequestAnswer(ctx context.Context, store board.Store, env board.E
 	operations := teamCreateOperations{prepare: prepareOne, prepareDetailed: prepare, apply: apply, startup: startup,
 		expectedTrust: &fresh.Expected, repository: fresh.repository, confirmedTrust: fresh.trustConfirmation && record.TeamRequest.TrustRequired,
 		afterLaunchCommit: fresh.afterCommit, afterUndo: fresh.afterUndo}
+	if grant, ok := q.ResumeGrant(request.Name); ok {
+		operations.resumeGrant = &grant
+	}
 	creationAnswer := q
 	creationAnswer.Item, creationAnswer.Option, creationAnswer.Expect = "", "", ""
 	result = submitTeamCreate(ctx, store, env, state, creationAnswer, operations, versionMatches)

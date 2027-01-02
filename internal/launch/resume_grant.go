@@ -1,8 +1,10 @@
 package launch
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -62,6 +64,46 @@ func (store *TrustStore) ReplaceResumeGrant(grant ResumeGrant) error {
 		return err
 	}
 	return store.writeStateJSON(resumeGrantFilename, grant)
+}
+
+// WriteResumeGrant runs the real declaration dry-run in the team project.
+// The report must carry the current resume digest and the hash of the exact
+// declaration bytes it parsed. A trust refusal can return both with exit 6.
+func WriteResumeGrant(ctx context.Context, grant ResumeGrant, projectRoot, sessionRoot, expectedDeclarationDigest string,
+	run func(context.Context, string, []string) ([]byte, error)) error {
+	if run == nil || !canonicalSessionPattern.MatchString(grant.Session) || strings.HasPrefix(grant.Session, "-") || !validDigest(expectedDeclarationDigest) {
+		return fmt.Errorf("resume grant target or approved declaration is invalid")
+	}
+	raw, runErr := run(ctx, projectRoot, []string{"amq", "launch", "--session", grant.Session, "--dry-run", "--json"})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var result ReconcileResult
+	if err := json.Unmarshal(raw, &result); err != nil {
+		if runErr != nil {
+			return fmt.Errorf("resume declaration dry-run: %w", runErr)
+		}
+		return fmt.Errorf("decode resume declaration dry-run: %w", err)
+	}
+	if !validDigest(result.SemanticDigest) {
+		return fmt.Errorf("resume declaration dry-run has no current digest")
+	}
+	if !validDigest(result.DeclarationDigest) {
+		return fmt.Errorf("resume declaration dry-run has no declaration digest")
+	}
+	if subtle.ConstantTimeCompare([]byte(result.DeclarationDigest), []byte(expectedDeclarationDigest)) != 1 {
+		return fmt.Errorf("resume declaration digest does not match approved bytes")
+	}
+	stateDir, err := DefaultLaunchStateDir()
+	if err != nil {
+		return err
+	}
+	store, err := OpenSessionTrustStore(stateDir, projectRoot, "", sessionRoot)
+	if err != nil {
+		return err
+	}
+	grant.CurrentDigest = result.SemanticDigest
+	return store.ReplaceResumeGrant(grant)
 }
 
 // AuthorizeResumeGrant accepts an exact, unexpired grant with independently

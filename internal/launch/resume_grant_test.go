@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -174,6 +175,31 @@ func TestResumeGrantReadIsBoundedAndNamesItsModeError(t *testing.T) {
 			t.Fatalf("grant mode error = %v", err)
 		}
 	})
+}
+
+func TestWriteResumeGrantRequiresDigest(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	project, sessionRoot := t.TempDir(), filepath.Join(t.TempDir(), "collab")
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	declarationDigest := "sha256:" + strings.Repeat("d", 64)
+	run := func(context.Context, string, []string) ([]byte, error) {
+		return json.Marshal(ReconcileResult{DeclarationDigest: declarationDigest})
+	}
+	grant := testResumeGrant(now)
+	if err := WriteResumeGrant(t.Context(), grant, project, sessionRoot, declarationDigest, run); err == nil {
+		t.Fatal("a dry-run without a digest wrote a grant")
+	}
+	stateDir, err := DefaultLaunchStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenSessionTrustStore(stateDir, project, "", sessionRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(store.Path()), resumeGrantFilename)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("grant exists after refusal: %v", err)
+	}
 }
 
 func TestResumeGrantRefusesForeignProjectAndMissingFile(t *testing.T) {

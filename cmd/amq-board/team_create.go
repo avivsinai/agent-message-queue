@@ -161,6 +161,7 @@ type teamCreateOperations struct {
 	beforeMission      func()
 	afterLaunchCommit  func()
 	afterUndo          func()
+	resumeGrant        *internallaunch.ResumeGrant
 }
 
 // teamProjectRootRefusal is a reason, without a path, why the .amqrc of the
@@ -1821,6 +1822,32 @@ func committedTeamRecord(plan teamCreatePlan, coordinator string) (team.Record, 
 		record.Coders = append(record.Coders, seat)
 	}
 	return record, nil
+}
+
+func teamResumeGrantWarning(ctx context.Context, store board.Store, env board.Env, plan teamCreatePlan, operations teamCreateOperations) string {
+	if operations.resumeGrant == nil {
+		return ""
+	}
+	grantCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
+	defer cancel()
+	grant := *operations.resumeGrant
+	grant.CreatedAt = env.Now()
+	grantErr := validateTeamDeclarationOnDisk(plan)
+	if grantErr == nil {
+		var expected map[string][]byte
+		expected, grantErr = teamDeclarationBytes(plan)
+		if grantErr == nil {
+			declarationDigest := fmt.Sprintf("sha256:%x", sha256.Sum256(expected[".amq/launch.json"]))
+			grantErr = internallaunch.WriteResumeGrant(grantCtx, grant, plan.Repository.ProjectRoot, plan.SessionRoot, declarationDigest, env.Run.Run)
+		}
+	}
+	if grantErr == nil {
+		return ""
+	}
+	cause := teamCreatePathFreeError(grantErr, store.BaseRoot, plan.SessionRoot, plan.Repository.ProjectRoot)
+	warning := "resume approval not saved: " + cause.Error()
+	log.Printf("amq-board: team %q %s", plan.Request.Name, warning)
+	return warning
 }
 
 func runTeamMission(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, q board.AnswerRequest, plan teamCreatePlan, operations teamCreateOperations) board.AnswerResult {

@@ -74,12 +74,14 @@ type ReconcileRequest struct {
 	// releases and reacquires admission while this request is held by value.
 	AdmissionSource              func() *zapgate.Handle
 	Config                       ProjectConfig
+	DeclarationDigest            string
 	Launcher                     string
 	Preferences                  []string
 	Backends                     map[string]Backend
 	Adapters                     map[string]HarnessAdapter
 	NativeConversationInspectors map[string]NativeConversationInspector
 	TrustStore                   *TrustStore
+	ResumeGrantVerifier          ResumeGrantVerifier
 	TrustAuthorityDigest         string
 	CheckSeatRuntime             func(ticket ExecutionTicket, state SeatRuntimeState) (string, error)
 	// CheckReplacementExecutable runs in the tmux recoverSeat directly before
@@ -252,15 +254,16 @@ type ReconcileResult struct {
 	// Evidence is what the inspection of the bound layout observed on an
 	// action-required outcome, including refused launcher probes. Reason stays
 	// the stable machine code.
-	Evidence       string                 `json:"evidence,omitempty"`
-	Agents         []AgentReconcileResult `json:"agents"`
-	Commands       []EmittedCommand       `json:"commands"`
-	Plan           *Plan                  `json:"plan"`
-	Authority      []string               `json:"authority,omitempty"`
-	Placement      PlacementPreview       `json:"placement"`
-	SemanticDigest string                 `json:"semantic_digest"`
-	Recovery       *RecoveryReport        `json:"recovery"`
-	Close          *CloseResult           `json:"close,omitempty"`
+	Evidence          string                 `json:"evidence,omitempty"`
+	Agents            []AgentReconcileResult `json:"agents"`
+	Commands          []EmittedCommand       `json:"commands"`
+	Plan              *Plan                  `json:"plan"`
+	Authority         []string               `json:"authority,omitempty"`
+	Placement         PlacementPreview       `json:"placement"`
+	SemanticDigest    string                 `json:"semantic_digest"`
+	DeclarationDigest string                 `json:"declaration_digest,omitempty"`
+	Recovery          *RecoveryReport        `json:"recovery"`
+	Close             *CloseResult           `json:"close,omitempty"`
 	// ExecutionReport is in-memory reporting context for the newly opened
 	// seats. It is deliberately not part of the JSON launch result.
 	ExecutionReport *ExecutionReport `json:"-"`
@@ -582,6 +585,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, err
 	}
 	result.Plan, result.SemanticDigest = &plan, trust.current
+	result.DeclarationDigest = request.DeclarationDigest
 	authority, err := PlanAuthorityLines(plan)
 	if err != nil {
 		return result, err
@@ -606,6 +610,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		result.Outcome = OutcomeActionRequired
 		result.Reason = "untrusted_config_digest"
 		setResumeTrustDiagnostic(request, &result)
+		if reason != "" {
+			result.Remedy = strings.TrimSpace(result.Remedy + "\n" + reason)
+		}
 		return result, nil
 	}
 
@@ -2284,15 +2291,28 @@ func ensurePlanTrust(request ReconcileRequest, plan Plan, trust planTrust) (bool
 	if trusted {
 		return true, "", nil
 	}
+	grantRefusal := ""
+	if request.ResumeOnly && request.TrustDeclaration && request.ResumeGrantVerifier != nil {
+		allowed, refusal, err := request.TrustStore.AuthorizeResumeGrant(trust.current, request.Session, time.Now(), request.ResumeGrantVerifier)
+		if allowed {
+			return true, "", nil
+		}
+		if err != nil {
+			log.Printf("launch: resume grant verification failed: %v", err)
+		}
+		if refusal != "" {
+			grantRefusal = "resume grant not used: " + refusal
+		}
+	}
 	if request.ConfirmTrust == nil {
-		return false, "", nil
+		return false, grantRefusal, nil
 	}
 	confirmed, err := request.ConfirmTrust(plan, trust.current)
 	if err != nil {
 		return false, "trust_confirmation_unavailable", err
 	}
 	if !confirmed {
-		return false, "", nil
+		return false, grantRefusal, nil
 	}
 	var facts *TrustFacts
 	if request.TrustDeclaration {

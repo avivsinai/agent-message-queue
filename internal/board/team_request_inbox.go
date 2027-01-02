@@ -42,7 +42,7 @@ func teamRequestInbox(s Snapshot, now time.Time) (items []OwnerItem, answered []
 				From:    ownerFromLabel(Participant{Session: request.Requester.Session, Handle: request.Requester.Handle}),
 				Since:   teamRequestCreated(record),
 				Options: []OwnerOption{
-					{Label: TeamRequestApprove, Effect: format.DecisionEffectAllow, Summary: "Create this exact team after a fresh server preview."},
+					{Label: TeamRequestApprove, Effect: format.DecisionEffectAllow, Summary: "Create this exact team after a fresh server preview. Approval also covers a resume of the same team for 7 days."},
 					{Label: TeamRequestDecline, Effect: format.DecisionEffectDeny, Summary: "Decline the request. No team is created."},
 				},
 				teamSession:     request.Requester.Session,

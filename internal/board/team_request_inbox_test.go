@@ -80,7 +80,7 @@ func TestTeamRequestInboxShowsPublicPlanWithoutPrivatePayload(t *testing.T) {
 	if err := writeLiveHTML(&html, model, "write-token", ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`data-team-request="true"`, `data-answer-action="team.create"`, "Exact saved request (JSON)", newID, "Previous request " + oldID, "This also trusts exactly this launch: /work/demo, 1 seats", "--dangerously-skip-permissions", "bypass arguments"} {
+	for _, want := range []string{`data-team-request="true"`, `data-answer-action="team.create"`, "Exact saved request (JSON)", newID, "Previous request " + oldID, "This also trusts exactly this launch: /work/demo, 1 seats", "--dangerously-skip-permissions", "bypass arguments", "Approval also covers a resume of the same team for 7 days"} {
 		if !strings.Contains(html.String(), want) {
 			t.Errorf("rendered team request lacks %q", want)
 		}

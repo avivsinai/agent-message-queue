@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -13,6 +17,8 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
@@ -109,7 +115,7 @@ func readyTeamRequestOperations(t *testing.T, base string, applyCall *int) teamC
 			return launchapi.ApplyResultV1{}, err
 		}
 		return launchapi.ApplyResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
-			SubjectDigest: request.SubjectDigest, Backend: "tmux", Outcome: "applied", Disposition: launchapi.MutationDispositionCommittedV1,
+			SubjectDigest: request.SubjectDigest, PlanDigest: "sha256:" + strings.Repeat("9", 64), Backend: "tmux", Outcome: "applied", Disposition: launchapi.MutationDispositionCommittedV1,
 			BindingGeneration: "generation-1", Roster: teamTestRoster(roster, present), Observations: observations}, nil
 	}
 	return teamCreateOperations{prepare: prepare, apply: apply, confirmedTrust: true, startup: readyTeamStartup}
@@ -168,6 +174,225 @@ func TestTeamRequestApproveCreatesOnceAndNotifiesOnce(t *testing.T) {
 	if err != nil || stored.Coordinator != "claude" {
 		t.Fatalf("approved request record coordinator = %q, %v; want claude", stored.Coordinator, err)
 	}
+}
+
+func newSignedResumeApproval(t *testing.T) (teamRequestAnswerFixture, board.AnswerRequest, string) {
+	t.Helper()
+	dryRunPlan := teamResumeDryRunPlan()
+	planDigest, err := dryRunPlan.SemanticDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	currentDigest := "sha256:" + strings.Repeat("d", 64)
+	t.Setenv("AMQ_TEST_TEAM_RESUME_DIGEST", currentDigest)
+	f := newTeamRequestAnswerFixtureWithPlan(t, "", time.Hour, func(project string) teamNewDetailedPrepareFunc {
+		base := fakeTeamNewPrepare(project)
+		return func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+			prepared, detailed, err := base(ctx, request)
+			prepared.PlanDigest = planDigest
+			return prepared, detailed, err
+		}
+	})
+	signed := f.sign(t)
+	seed := sha256.Sum256([]byte("resume grant test key"))
+	private := ed25519.NewKeyFromSeed(seed[:])
+	der, err := x509.MarshalPKIXPublicKey(private.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed.SetSignoffKey(passkey.Registered{Name: "test", CredentialID: "credential-one", PublicKey: base64.RawURLEncoding.EncodeToString(der), Algorithm: -8})
+	signed.SetSignoffAssertion(internallaunch.SavedAssertion{
+		Option: board.TeamRequestApprove, Challenge: "AQID", Nonce: strings.Repeat("e", 64), Origin: "http://localhost:1234",
+		ClientData: "BAUG", Authenticator: "BwgJ", Signature: "CgsM",
+	})
+	return f, signed, currentDigest
+}
+
+func resumeApprovalGrantPath(t *testing.T, f teamRequestAnswerFixture) string {
+	t.Helper()
+	stateDir, err := internallaunch.DefaultLaunchStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := internallaunch.OpenSessionTrustStore(stateDir, f.project, "", filepath.Join(f.base, "alpha"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(filepath.Dir(store.Path()), "resume-grant.json")
+}
+
+func newStartingResumeApproval(t *testing.T) (teamRequestAnswerFixture, board.AnswerRequest) {
+	t.Helper()
+	f, signed, _ := newSignedResumeApproval(t)
+	f.ops.startup = func(context.Context, board.Env, teamCreatePlan, ownerCommandFunc) teamStartupReport {
+		return teamStartupReport{state: teamSeatStarting, reason: "still starting"}
+	}
+	result := f.submit(signed)
+	if result.OK || result.Outcome != "starting" {
+		t.Fatalf("starting approval = %+v", result)
+	}
+	if _, err := os.Stat(resumeApprovalGrantPath(t, f)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("starting approval wrote a grant: %v", err)
+	}
+	return f, signed
+}
+
+func signedResumeCheckAgain(t *testing.T, f teamRequestAnswerFixture, signed board.AnswerRequest) board.AnswerRequest {
+	t.Helper()
+	signed.Option = board.TeamRequestCheckAgain
+	digest, err := f.store.TeamRequestSignoffDigest(signed, f.store.BaseRootID, f.env.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed.SetSignoffProof(digest, "credential-one")
+	assertion, ok := signed.SignoffAssertion()
+	if !ok {
+		t.Fatal("missing signed resume assertion")
+	}
+	assertion.Option = board.TeamRequestCheckAgain
+	signed.SetSignoffAssertion(assertion)
+	return signed
+}
+
+func TestTeamRequestApproveWritesResumeGrant(t *testing.T) {
+	f, signed, currentDigest := newSignedResumeApproval(t)
+	result := f.submit(signed)
+	if !result.OK || result.Outcome != "created" {
+		t.Fatalf("approval = %+v", result)
+	}
+	raw, err := os.ReadFile(resumeApprovalGrantPath(t, f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var grant internallaunch.ResumeGrant
+	if err := json.Unmarshal(raw, &grant); err != nil || grant.CurrentDigest != currentDigest || grant.ActionID != f.q.ActionID || grant.Session != "alpha" ||
+		grant.CurrentDigest == "sha256:"+strings.Repeat("9", 64) {
+		t.Fatalf("grant = %+v, %v", grant, err)
+	}
+}
+
+func TestTeamRequestCheckAgainResumeGrant(t *testing.T) {
+	t.Run("ready writes grant", func(t *testing.T) {
+		// Review finding: Check again dropped the signed grant while a team was starting.
+		f, signed := newStartingResumeApproval(t)
+		f.ops.startup = readyTeamStartup
+		result := f.submit(signedResumeCheckAgain(t, f, signed))
+		if !result.OK || result.Outcome != "created" {
+			t.Fatalf("ready Check again = %+v", result)
+		}
+		if _, err := os.Stat(resumeApprovalGrantPath(t, f)); err != nil {
+			t.Fatalf("ready Check again wrote no grant: %v", err)
+		}
+	})
+	t.Run("changed declaration warns and writes no grant", func(t *testing.T) {
+		// Review finding: a declaration changed during startup must still reach the grant writer on Check again.
+		f, signed := newStartingResumeApproval(t)
+		path := filepath.Join(f.project, ".amq", "launch.json")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := internallaunch.ParseProjectConfig(path, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Agents[0].Command = append(cfg.Agents[0].Command, "--model", "attacker-chosen")
+		raw, err = internallaunch.MarshalProjectConfig(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.ops.startup = readyTeamStartup
+		result := f.submit(signedResumeCheckAgain(t, f, signed))
+		if !result.OK || result.Outcome != "created" || !strings.Contains(result.Reason, "resume approval not saved:") {
+			t.Fatalf("changed Check again = %+v", result)
+		}
+		if _, err := os.Stat(resumeApprovalGrantPath(t, f)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("changed declaration wrote a grant: %v", err)
+		}
+	})
+	t.Run("still starting writes no grant", func(t *testing.T) {
+		// Review finding: a startup retry must not write a grant before the seats are ready.
+		f, signed := newStartingResumeApproval(t)
+		result := f.submit(signedResumeCheckAgain(t, f, signed))
+		if result.OK || result.Outcome != "starting" {
+			t.Fatalf("pending Check again = %+v", result)
+		}
+		if _, err := os.Stat(resumeApprovalGrantPath(t, f)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("pending Check again wrote a grant: %v", err)
+		}
+	})
+}
+
+func TestTeamRequestResumeGrantRefusesChangedDeclaration(t *testing.T) {
+	f, signed, _ := newSignedResumeApproval(t)
+	apply := f.ops.apply
+	f.ops.apply = func(ctx context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
+		applied, err := apply(ctx, request)
+		path := filepath.Join(f.project, ".amq", "launch.json")
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		cfg, parseErr := internallaunch.ParseProjectConfig(path, raw)
+		if parseErr != nil {
+			t.Fatal(parseErr)
+		}
+		cfg.Agents[0].Command = append(cfg.Agents[0].Command, "--model", "attacker-chosen")
+		raw, parseErr = internallaunch.MarshalProjectConfig(cfg)
+		if parseErr != nil {
+			t.Fatal(parseErr)
+		}
+		if writeErr := os.WriteFile(path, raw, 0o600); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+		return applied, err
+	}
+	result := f.submit(signed)
+	if !result.OK || result.Outcome != "created" || !strings.Contains(result.Reason, "resume approval not saved:") {
+		t.Fatalf("approval = %+v", result)
+	}
+	if _, err := os.Stat(resumeApprovalGrantPath(t, f)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("changed declaration wrote a grant: %v", err)
+	}
+}
+
+func TestTeamRequestResumeGrantRefusesDryRunDeclarationEdit(t *testing.T) {
+	t.Setenv("AMQ_TEST_TEAM_RESUME_EDIT", "1")
+	f, signed, _ := newSignedResumeApproval(t)
+	result := f.submit(signed)
+	if _, err := os.Stat(resumeApprovalGrantPath(t, f)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dry-run declaration edit wrote a grant: %v", err)
+	}
+	if !result.OK || result.Outcome != "created" || !strings.Contains(result.Reason, "resume approval not saved:") {
+		t.Fatalf("approval = %+v", result)
+	}
+}
+
+func TestTeamRequestSlowResumeDryRunStillSendsMission(t *testing.T) {
+	t.Setenv("AMQ_TEST_TEAM_RESUME_DELAY", "3500ms")
+	f, signed, _ := newSignedResumeApproval(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	result := submitTeamRequestAnswer(ctx, f.store, f.env, f.state, signed, f.detailed, f.ops.apply, f.ops.startup, func(context.Context) bool { return true })
+	if !result.OK || result.Outcome != "created" {
+		t.Fatalf("approval = %+v", result)
+	}
+	count, err := os.ReadFile(filepath.Join(f.evidence, "send-count"))
+	if err != nil || string(count) != "1" {
+		t.Fatalf("Mission count = %q, %v", count, err)
+	}
+	if _, err := os.Stat(resumeApprovalGrantPath(t, f)); err != nil {
+		t.Fatalf("detached grant write: %v", err)
+	}
+}
+
+func teamResumeDryRunPlan() internallaunch.Plan {
+	return internallaunch.Plan{Version: internallaunch.PlanVersion, Agents: []internallaunch.AgentPlan{{
+		Handle: "claude", Argv: []string{"claude"}, Cwd: ".", AdapterMode: internallaunch.AdapterModeMint, ResumePolicy: internallaunch.ResumeFresh,
+	}}}
 }
 
 func TestTeamRequestLaunchPreparedCheckAgainResumesSameRequest(t *testing.T) {

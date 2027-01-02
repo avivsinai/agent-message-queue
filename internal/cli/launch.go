@@ -151,7 +151,7 @@ func runLaunchEngine(args []string) error {
 		return UsageError("--rebind and --on-live keep are mutually exclusive")
 	}
 
-	cfg, present, err := loadProjectLaunchConfig()
+	cfg, declarationDigest, present, err := loadProjectLaunchConfigWithDigest()
 	if err != nil {
 		return err
 	}
@@ -189,7 +189,7 @@ func runLaunchEngine(args []string) error {
 				return err
 			}
 			projectRoot = record.Repo
-			cfg, present, err = loadProjectLaunchConfigAt(projectRoot)
+			cfg, declarationDigest, present, err = loadProjectLaunchConfigAtWithDigest(projectRoot)
 			if err != nil {
 				return err
 			}
@@ -237,9 +237,16 @@ func runLaunchEngine(args []string) error {
 	if common.rootExplicit() {
 		request.RootOverride = root
 	}
+	request.DeclarationDigest = declarationDigest
 	request.Launcher = strings.TrimSpace(*launcherFlag)
 	request.Fresh, request.AllowFreshFallback = *freshFlag, *allowFreshFlag
 	request.ResumeOnly, request.Rebind = *resumeOnlyFlag, *rebindFlag
+	if request.ResumeOnly {
+		request.ResumeGrantVerifier, err = newResumeGrantVerifier(deliveryRoot)
+		if err != nil {
+			return ActionRequiredError("open resume approval verifier: %v", err)
+		}
+	}
 	request.ApprovePi = *approvePiFlag
 	request.ITermTab = *itermTabFlag
 	if onLive == launch.OnLiveKeep {
