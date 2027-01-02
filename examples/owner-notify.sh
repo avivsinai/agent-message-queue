@@ -119,7 +119,10 @@ amq owner watch --json | while IFS= read -r line; do
 		fi
 	done
 
-	if [ "$complete" = true ] && [ "$open" -lt "$last_count" ]; then
+	# A partial first list can miss requests. Later counts keep each request that
+	# the watch may have missed, so a lower one is real even on a partial list.
+	event=$(printf '%s\n' "$line" | jq -r '.event // ""')
+	if [ "$open" -lt "$last_count" ] && { [ "$complete" = true ] || [ "$event" != snapshot ]; }; then
 		last_count=$open
 		write_count || exit 1
 	fi

@@ -126,7 +126,7 @@ An outside channel stays one-way: the owner reads `amq owner list` and comes
 back to `amq owner reply` or `/open/`. The channel never carries answers and
 never writes to an inbox.
 
-`examples/owner-notify.sh` pipes `amq owner watch --json` to one outside
+[`examples/owner-notify.sh`](../examples/owner-notify.sh) pipes `amq owner watch --json` to one outside
 channel. It needs POSIX `sh`, `jq`, and `curl`. AMQ keeps no token and starts no
 channel. Choose a private state folder and a tokenless board link, then create a
 service secret as a **curl config fragment**, not shell code:
