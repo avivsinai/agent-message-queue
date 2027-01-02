@@ -164,7 +164,7 @@ func TestTerminalFacesKeepReleasedWords(t *testing.T) {
 		{face: "overview text", line: "    gem · ?  · active 1 h ago (sent) · agy · inbox empty · no wake · now: no owned work"},
 		{face: "overview text", line: "anthropic (~/.claude) · window quota · 60% left, resets ", prefix: true},
 		{face: "cost text", line: "quota: anthropic (~/.claude) · window quota · 60% left, resets ", prefix: true},
-		{face: "cost text", line: "    anthropic (~/.claude) [anthropic@~/.claude] · active · read 1 min ago: No pre-limit quota reading (terminal status line not wired; use AMQ claude-print or pipe Claude rate_limit_event lines to amq-board statusline) · window 60% left, resets ", prefix: true},
+		{face: "cost text", line: "    anthropic (~/.claude) [anthropic@~/.claude] · active · read 1 min ago: " + claudeNoWindowNumbers + " · window 60% left, resets ", prefix: true},
 		{face: "cost text", line: "    openai (~/.codex) [openai@~/.codex] · inactive: Codex did not report its 5 h and weekly limits."},
 		{face: "cost text", line: "    claude-opus-5-5 (Claude Code, subscription estimate · not billed): $0.01"},
 		{face: "team text", line: "      no lead recorded"},

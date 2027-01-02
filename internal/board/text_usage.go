@@ -585,6 +585,8 @@ func spendLine(us []Usage, now time.Time) string {
 
 const unmarkedSessions = "sessions with no account mark"
 
+const claudeNoWindowNumbers = "No 5-hour or weekly limits were reported for this account. Some Claude accounts report no numbers even when the status line is connected."
+
 // limitsLine prints an account's limits. Unknown is a word with its
 // reason, never a blank; the reason's raw words are mapped by
 // limitFactSentence. App-server readings are dated once, at the end. The
@@ -605,7 +607,7 @@ func limitsLine(ls []usage.Limit, now time.Time, harness string) string {
 	}
 	if len(parts) == 0 {
 		if harness == usage.Claude {
-			return "No pre-limit quota reading (terminal status line not wired; use AMQ claude-print or pipe Claude rate_limit_event lines to amq-board statusline)"
+			return claudeNoWindowNumbers
 		}
 		return "limit unknown"
 	}
@@ -683,7 +685,7 @@ func limitSentence(l usage.Limit, bucket, harness string, now time.Time) string 
 	case l.Kind == "reached" && l.Source == appServer:
 		return bucket + strings.ReplaceAll(l.Name, "_", " ")
 	case l.Kind == "unknown" && harness == usage.Claude && strings.Contains(l.Reason, "status line relay off"):
-		return "No pre-limit quota reading (terminal status line not wired; use AMQ claude-print or pipe Claude rate_limit_event lines to amq-board statusline)"
+		return claudeNoWindowNumbers
 	case l.Kind == "reached":
 		return limitFactSentence(l, harness, now)
 	case l.Kind == "credits" && l.Source == appServer && l.Unlimited:
@@ -707,6 +709,9 @@ func limitSentence(l usage.Limit, bucket, harness string, now time.Time) string 
 func limitFactSentence(l usage.Limit, harness string, now time.Time) string {
 	switch {
 	case l.Kind == "unknown" && strings.Contains(l.Reason, "windows not reported"):
+		if harness == usage.Claude {
+			return claudeNoWindowNumbers
+		}
 		name := harness
 		if name == "" {
 			name = "The harness"
@@ -763,7 +768,7 @@ func hasClaudeQuotaFact(ls []usage.Limit) bool { return hasClaudeStatusline(ls) 
 
 func hasClaudeStatusline(ls []usage.Limit) bool {
 	for _, l := range ls {
-		if l.Kind == "window" && isClaudeQuotaSource(l.Source) || strings.Contains(l.Reason, "status line relay off") {
+		if isClaudeQuotaSource(l.Source) || strings.Contains(l.Reason, "status line relay off") {
 			return true
 		}
 	}

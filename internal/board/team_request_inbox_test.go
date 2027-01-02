@@ -170,6 +170,60 @@ func TestTeamRequestTrustNotesPreserveArgumentBoundaries(t *testing.T) {
 	}
 }
 
+// Regression: exact-head review found a started team hid its resume warning.
+func TestTeamRequestReceiptIncludesResumeWarning(t *testing.T) {
+	store, _ := acquisitionTestStore(t)
+	now := requestNow
+	request := TeamCreateRequest{SchemaVersion: 1, Name: "alpha", Repository: "demo", Mission: "Do the work.", Coders: []TeamCreateCoder{}}
+	public, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := fmt.Sprintf("A-%08x-0123456789ab", now.Unix()/60)
+	query := AnswerRequest{Action: ActionTeamCreate, ActionID: id, Payload: string(public)}
+	requester := TeamRequester{Handle: "claude", Session: "session1", Root: store.BaseRoot, RootID: store.BaseRootID}
+	if _, created, err := store.RequestTeamCreate(query, requester, "sha256:"+strings.Repeat("a", 64), now.Add(time.Hour), json.RawMessage(`{"version":2}`), now); err != nil || !created {
+		t.Fatalf("new request: created=%t err=%v", created, err)
+	}
+	model := Model{GeneratedAt: now, PublishedAt: now, Generation: 1, Config: DefaultConfig()}
+	buildInbox(&model, Snapshot{BaseRoot: store.BaseRoot, labelKey: store.labelKey}, nil, nil, nil, DefaultConfig(), now, 0, projectIdentityCache{})
+	var html strings.Builder
+	if err := writeLiveHTML(&html, model, "write-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	const browser = `
+function bytes(value) { return Uint8Array.from(Buffer.from(value)).buffer; }
+window.PublicKeyCredential = function () {};
+context.navigator.credentials = {get: async function () { return {rawId: bytes("cred"), response: {clientDataJSON: bytes("client"), authenticatorData: bytes("auth"), signature: bytes("signature")}}; }};
+Object.assign(context, {AbortController, atob, btoa});
+`
+	for _, test := range []struct{ name, reason string }{
+		{name: "ordinary success"},
+		{name: "resume warning", reason: "The team runs. Its next resume asks for approval once at the computer. Cause: dry-run failed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runServedPageIn(t, html.String(), browser, answerCardJS+`
+  respond = url => url === "signoff/challenge" ? {status: 200, body: {nonce: "nonce", challenge: "AAAA", credential_ids: ["Y3JlZA"], rp_id: "localhost"}} : {status: 200, body: {ok: true, id: "notice", outcome: "created", reason: `+strconv.Quote(test.reason)+`}};
+  const row = card(`+strconv.Quote(id)+`), send = row.querySelector("[data-answer]");
+  choose(pick(row, "Approve"));
+  fire("click", send);
+  await settle(); await settle(); await settle(); await settle(); await settle();
+  const receipt = row.querySelector(".answer-receipt-line").textContent;
+  const spoken = document.getElementById("announce").textContent;
+  assert.strictEqual(row.dataset.delivery, "sent", "delivery=" + row.dataset.delivery + " receipt=" + receipt + " spoken=" + spoken);
+  assert.ok(receipt.startsWith("Team created"), "receipt=" + receipt + " spoken=" + spoken);
+  assert.ok(!receipt.includes("undefined") && !spoken.includes("undefined"), "the receipt contains an empty value");
+  if (`+strconv.Quote(test.reason)+`) {
+    assert.ok(receipt.includes(`+strconv.Quote(test.reason)+`), "visible receipt dropped the warning: " + receipt);
+    assert.ok(spoken.includes(`+strconv.Quote(test.reason)+`), "spoken receipt dropped the warning: " + spoken);
+  } else {
+    assert.ok(!receipt.includes("Cause:") && !spoken.includes("Cause:"), "ordinary success gained a warning");
+  }
+`)
+		})
+	}
+}
+
 // Regression: the exact-head review found Check again mislabeled as Decline team.
 func TestTeamRequestInboxShowsRecoveryWithCheckAgain(t *testing.T) {
 	store, _ := acquisitionTestStore(t)

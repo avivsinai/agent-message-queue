@@ -113,7 +113,7 @@ func addAgentsToRoot(root string, agents []string) error {
 	// Lstat, not a read: a FIFO at the path must not block, and a missing
 	// root must not be scaffolded.
 	if _, err := os.Lstat(cfgPath); errors.Is(err, fs.ErrNotExist) {
-		return initAddNotFound(root, cfgPath)
+		return initAddNotFound(root, cfgPath, agents)
 	} else if err != nil {
 		return fmt.Errorf("stat config: %w", err)
 	}
@@ -132,7 +132,7 @@ func addAgentsToRoot(root string, agents []string) error {
 		return nil
 	})
 	if errors.Is(err, config.ErrNoConfig) {
-		return initAddNotFound(root, cfgPath)
+		return initAddNotFound(root, cfgPath, agents)
 	}
 	if err != nil {
 		return err
@@ -143,6 +143,6 @@ func addAgentsToRoot(root string, agents []string) error {
 	return writeStdout("Added %s to AMQ root at %s\n", strings.Join(added, ","), root)
 }
 
-func initAddNotFound(root, cfgPath string) error {
-	return NotFoundError("no AMQ queue at %s (%s is missing); run amq init without --add to create it", root, cfgPath)
+func initAddNotFound(root, cfgPath string, agents []string) error {
+	return NotFoundError("no AMQ queue at %s (%s is missing); initialize the existing root with: amq init --root %s --agents %s", root, cfgPath, shellQuotePosix(root), strings.Join(agents, ","))
 }

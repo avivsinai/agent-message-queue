@@ -158,7 +158,7 @@ func TestInternalTurnsRemainTokensAndRelayFallbackIsOnce(t *testing.T) {
 	page := buildCostPage(&UsageView{Fleet: us, Accounts: []AccountUsage{relay}}, now)
 	var text strings.Builder
 	writeUsage(&text, Model{Usage: &UsageView{Fleet: us, Accounts: []AccountUsage{relay}}, GeneratedAt: now})
-	for got, phrase := range map[string]string{fmt.Sprint(page.Limits): "does not send its plan use to the board", text.String(): "No pre-limit quota reading"} {
+	for got, phrase := range map[string]string{fmt.Sprint(page.Limits): claudeNoWindowNumbers, text.String(): claudeNoWindowNumbers} {
 		if n := strings.Count(got, phrase); n != 1 {
 			t.Errorf("relay disclosure = %d in %s", n, got)
 		}

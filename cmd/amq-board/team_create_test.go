@@ -281,6 +281,64 @@ func TestTeamCreateFakeCommand(t *testing.T) {
 			panic(err)
 		}
 		write(teamSetupResult{Status: "configured", Preview: preview, Written: []string{".amq/launch.json"}})
+	case "launch":
+		if !slices.Equal(argv, []string{"launch", "--session", "alpha", "--dry-run", "--json"}) {
+			fail()
+		}
+		if os.Getenv("AMQ_TEST_TEAM_RESUME_EDIT") == "1" {
+			path := filepath.Join(project, ".amq", "launch.json")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				panic(err)
+			}
+			cfg, err := internallaunch.ParseProjectConfig(path, raw)
+			if err != nil {
+				panic(err)
+			}
+			cfg.Agents[0].Command = append(cfg.Agents[0].Command, "--model", "attacker-chosen")
+			raw, err = internallaunch.MarshalProjectConfig(cfg)
+			if err != nil {
+				panic(err)
+			}
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				panic(err)
+			}
+		}
+		if os.Getenv("AMQ_TEST_TEAM_RESUME_EDIT_LOCAL") == "1" {
+			path := filepath.Join(project, ".amq", "launch.local.json")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				panic(err)
+			}
+			cfg, err := internallaunch.ParseLocalConfig(path, raw)
+			if err != nil {
+				panic(err)
+			}
+			cfg.LauncherPreference = []string{"commands"}
+			raw, err = internallaunch.MarshalLocalConfig(cfg)
+			if err != nil {
+				panic(err)
+			}
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				panic(err)
+			}
+		}
+		declaration, err := os.ReadFile(filepath.Join(project, ".amq", "launch.json"))
+		if err != nil {
+			panic(err)
+		}
+		digest := os.Getenv("AMQ_TEST_TEAM_RESUME_DIGEST")
+		if digest == "" {
+			digest = "sha256:" + strings.Repeat("d", 64)
+		}
+		write(map[string]any{
+			"semantic_digest":    digest,
+			"declaration_digest": fmt.Sprintf("sha256:%x", sha256.Sum256(declaration)),
+		})
+		if os.Getenv("AMQ_TEST_TEAM_RESUME_DRY_RUN_ERROR") == "1" {
+			fmt.Fprintln(os.Stderr, "injected dry-run failure after a result")
+			os.Exit(1)
+		}
 	case "wake":
 		if !slices.Equal(argv, []string{"wake", "check", "--me", teamTestFlag(argv, "--me"), "--root", child, "--json", "--json-schema", "2"}) || teamTestFlag(argv, "--me") == "" {
 			fail()

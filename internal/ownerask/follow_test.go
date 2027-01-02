@@ -3,6 +3,7 @@ package ownerask
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -161,5 +162,83 @@ func TestOpenWithoutFollowDoesNotCheckSettledReplies(t *testing.T) {
 	found := Open([]thread.ScanRoot{{Root: root, Agents: []string{"builder", "user"}}}, time.Time{}, nil)
 	if len(found.FollowControls) != 0 || len(found.FollowCoverage.Files) != 0 {
 		t.Fatalf("settled reply without a follow was checked again: controls %+v, coverage %+v", found.FollowControls, found.FollowCoverage)
+	}
+}
+
+// Found in review of PR #3408: with a base root and a session root, an
+// unreadable sent folder hid follows, left them as they were, or opened an
+// ended one again.
+func TestOpenUnreadSentFolderLeavesItsFollowsAsCannotTell(t *testing.T) {
+	write := func(root, agent, dir string, header format.Header) {
+		t.Helper()
+		header.Schema, header.Created = 1, "2027-01-02T10:00:00Z"
+		raw, err := (format.Message{Header: header, Body: "evidence"}).Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "agents", agent, dir, header.ID+".md"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func(id, from, to string, fields map[string]any) format.Header {
+		return format.Header{ID: id, From: from, To: []string{to}, Thread: "follow/" + id, Kind: format.KindStatus, Notify: format.NotifyPassive, Labels: []string{"pinned"}, Context: map[string]any{"follow": fields}}
+	}
+	const following, ended, cannotTell = thread.FollowFollowing, thread.FollowEnded, thread.FollowCannotTell
+	for _, test := range []struct {
+		name, unread string
+		want         map[string]thread.FollowState
+	}{
+		{"all read", "", map[string]thread.FollowState{"by-owner": following, "by-agent": following, "promise": following, "done": ended}},
+		{"agent in the session", "s1/agents/builder", map[string]thread.FollowState{"by-owner": cannotTell, "by-agent": cannotTell, "promise": cannotTell, "done": cannotTell}},
+		{"owner in the session", "s1/agents/user", map[string]thread.FollowState{"by-owner": cannotTell, "by-agent": cannotTell, "promise": cannotTell, "done": cannotTell}},
+		{"owner in the base root", "agents/user", map[string]thread.FollowState{"by-owner": cannotTell, "by-agent": cannotTell, "promise": following, "done": ended}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			base := t.TempDir()
+			session := filepath.Join(base, "s1")
+			for _, root := range []string{base, session} {
+				for _, agent := range []string{"builder", "user"} {
+					if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			request := format.Header{ID: "request", From: "user", To: []string{"builder"}, Thread: "work/deploy", Kind: format.KindTodo}
+			byOwner := record("by-owner", "user", "user", map[string]any{"for": "user", "target": "request"})
+			end := record("end", "user", "builder", map[string]any{"end": "done"})
+			end.Thread = "follow/done"
+			write(session, "user", "outbox/sent", request)
+			write(session, "builder", "inbox/cur", request)
+			write(session, "user", "outbox/sent", end)
+			write(session, "builder", "inbox/cur", end)
+			write(base, "user", "outbox/sent", byOwner)
+			write(base, "user", "inbox/new", byOwner)
+			for _, header := range []format.Header{
+				record("by-agent", "builder", "user", map[string]any{"for": "user", "target": "request"}),
+				record("promise", "builder", "user", map[string]any{"for": "user", "subject": "Ship the fix"}),
+				record("done", "builder", "user", map[string]any{"for": "user", "subject": "Ship the docs"}),
+			} {
+				write(session, "builder", "outbox/sent", header)
+				write(session, "user", "inbox/new", header)
+			}
+			if test.unread != "" {
+				sent := filepath.Join(base, filepath.FromSlash(test.unread), "outbox", "sent")
+				if err := os.RemoveAll(sent); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(sent, []byte("unreadable directory"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			agents := []string{"builder", "user"}
+			found := Open([]thread.ScanRoot{{Root: base, Agents: agents}, {Root: session, Session: "s1", Agents: agents}}, time.Time{}, nil)
+			got := map[string]thread.FollowState{}
+			for _, follow := range found.Follows {
+				got[follow.Record.ID] = follow.State
+			}
+			if !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("states = %v, want %v", got, test.want)
+			}
+		})
 	}
 }

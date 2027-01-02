@@ -8,6 +8,35 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.351.0](https://github.com/avivsinai/agent-message-queue/compare/v0.350.1...v0.351.0) (2027-01-02)
+
+
+### Features
+
+* **board:** cover approved team resume with launch trust ([#3406](https://github.com/avivsinai/agent-message-queue/issues/3406)) ([625e3e0](https://github.com/avivsinai/agent-message-queue/commit/625e3e0a1c8f216a72b4f18bf4dda31bfe58268e))
+* **board:** name each work card's next step ([#3409](https://github.com/avivsinai/agent-message-queue/issues/3409)) ([4d0c33e](https://github.com/avivsinai/agent-message-queue/commit/4d0c33e82e6ea2308940b9068a0b1b0e5b2b0cc4))
+
+
+### Bug Fixes
+
+* **board:** correct missing usage guidance ([#3410](https://github.com/avivsinai/agent-message-queue/issues/3410)) ([6044298](https://github.com/avivsinai/agent-message-queue/commit/604429814e178e91a87b893244aa299e8105d066))
+
+## [0.350.1](https://github.com/avivsinai/agent-message-queue/compare/v0.350.0...v0.350.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **board:** send one notice for each empty ready queue ([#3405](https://github.com/avivsinai/agent-message-queue/issues/3405)) ([dfe8047](https://github.com/avivsinai/agent-message-queue/commit/dfe8047fe100f12f9060e34edaeeb95f5c32ec97))
+* **board:** show the launch default when registering a team repository ([#3399](https://github.com/avivsinai/agent-message-queue/issues/3399)) ([daf71f4](https://github.com/avivsinai/agent-message-queue/commit/daf71f4e42b636d73639412900b868ad7968cc0d))
+* **board:** show when a Grok seat waits on a prompt ([#3400](https://github.com/avivsinai/agent-message-queue/issues/3400)) ([2248180](https://github.com/avivsinai/agent-message-queue/commit/2248180ad0c6f7eca1617637a4efd5c24011aec5))
+* **wake:** give precise remedies in the dialog hook notice ([#3398](https://github.com/avivsinai/agent-message-queue/issues/3398)) ([43746b7](https://github.com/avivsinai/agent-message-queue/commit/43746b7a79c30d3598d88e01c640a6f869ef13d5))
+* **wake:** hold a likely draft for at least five minutes ([#3343](https://github.com/avivsinai/agent-message-queue/issues/3343)) ([c388bf4](https://github.com/avivsinai/agent-message-queue/commit/c388bf4d9198bd3ca0b1c71c8c89d22dcc0f8ff1))
+
+
+### Performance Improvements
+
+* **release:** parallelize macOS release notarization ([#3356](https://github.com/avivsinai/agent-message-queue/issues/3356)) ([2ef68ee](https://github.com/avivsinai/agent-message-queue/commit/2ef68ee205a9689cc5a2807bbb432147aab3f137))
+
 ## [0.350.0](https://github.com/avivsinai/agent-message-queue/compare/v0.349.0...v0.350.0) (2027-01-02)
 
 

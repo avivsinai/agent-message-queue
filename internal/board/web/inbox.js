@@ -860,6 +860,7 @@
           var teamOutcome = outcome.reply.outcome || "answered";
           var teamWords = {created: "Team created", declined: "Team request declined; no team was created", expired: "Team request expired; no team was created", changed: "The saved plan changed; no team was created"};
           receipt = [(teamWords[teamOutcome] || "Team request answered") + " at " + clock + ". The board recorded the outcome. " + after];
+          if (outcome.reply.reason) { receipt.push(" " + outcome.reply.reason); }
         }
         show(target, "sent", {receipt: receipt});
         page.say(plain(receipt));

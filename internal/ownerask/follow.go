@@ -24,14 +24,14 @@ func (r Result) WithAdditionalSkipped(extra []thread.Skipped) Result {
 }
 
 func (r *Result) refreshFollows() {
-	r.FollowControls, r.FollowCoverage = checkedFollowControls(r.roots, r.Entries, r.Skipped, r.reduction)
+	r.FollowControls, r.FollowCoverage = checkedFollowControls(r.roots, r.Entries, r.Skipped)
 	r.Follows = thread.Follows(r.reduction, r.Entries, r.FollowControls, r.FollowCoverage)
 }
 
 // FollowsFromScan projects follow facts from a scan the caller already made.
 // It re-reads only decisive control copies for writer and ownership proof.
 func FollowsFromScan(roots []thread.ScanRoot, entries []thread.Entry, skipped []thread.Skipped, reduction *thread.Reduction) ([]thread.Follow, thread.FollowCoverage) {
-	controls, coverage := checkedFollowControls(roots, entries, skipped, reduction)
+	controls, coverage := checkedFollowControls(roots, entries, skipped)
 	return thread.Follows(reduction, entries, controls, coverage), coverage
 }
 
@@ -99,14 +99,14 @@ func SubjectPromises(scope thread.ScanRoot, me string, scan thread.ScanResult, s
 		}
 		entries = append(entries, entry)
 	}
-	controls, coverage := checkedFollowControls([]thread.ScanRoot{scope}, entries, skipped, reduction)
+	controls, coverage := checkedFollowControls([]thread.ScanRoot{scope}, entries, skipped)
 	return thread.Follows(reduction, entries, controls, coverage)
 }
 
 // checkedFollowControls re-reads only control copies. The joined scan entry
 // proves which copies exist; the direct reads prove that their decisive
 // headers agree and that the writer owns a readable sent copy.
-func checkedFollowControls(roots []thread.ScanRoot, entries []thread.Entry, skipped []thread.Skipped, reduction *thread.Reduction) (map[string]thread.FollowControl, thread.FollowCoverage) {
+func checkedFollowControls(roots []thread.ScanRoot, entries []thread.Entry, skipped []thread.Skipped) (map[string]thread.FollowControl, thread.FollowCoverage) {
 	coverage := followCoverage(roots, skipped)
 	controls := make(map[string]thread.FollowControl)
 	followIDs := map[string]bool{}
@@ -120,7 +120,7 @@ func checkedFollowControls(roots []thread.ScanRoot, entries []thread.Entry, skip
 			continue
 		}
 		control := thread.FollowControl{Entry: entry, Proof: thread.ProofOK}
-		writer := thread.FollowWriterSentMailbox(entry, reduction)
+		writer := thread.FollowWriterSentMailbox(entry)
 		baseline := entry
 		baseline.Occurrences = nil
 		ownSentRead := false
