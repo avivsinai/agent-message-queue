@@ -239,7 +239,13 @@ func (cfg *wakeConfig) observeArmedInput() {
 	previousSubmit := cfg.inputGuard.lastSubmit
 	if cfg.hasCurrentSubmit() || !cfg.inputGuard.lastOwnRead.IsZero() {
 		state, err := cfg.inputGuard.sample()
-		if err == nil && cfg.inputGuard.lastSubmit.After(previousSubmit) {
+		if cfg.inputGuard.lastSubmit.After(previousSubmit) {
+			if err != nil {
+				// Retry the new submit on the next tick instead of consuming it
+				// without the read sample needed to retime the active hold.
+				cfg.inputGuard.lastSubmit = previousSubmit
+				return
+			}
 			cfg.retimeInputHold(state)
 		}
 	}
@@ -392,6 +398,13 @@ func (cfg *wakeConfig) staleReleaseFor() time.Duration {
 	return hookStaleReleaseTime
 }
 
+// SHORTCUT: Darwin read stamps have one-second granularity and watcher delivery
+// can trail the submit hook by another second. A real one-key draft typed within
+// this two-second window with a later-second or stale read stamp is treated as
+// Enter and is not held. Exact harness key events or a tty API with sub-second read
+// ordering can remove the grace.
+const submitEnterGrace = 2 * time.Second
+
 // staleReleaseAt combines the ordinary read wait with the likely-draft wait.
 // base is the first observation time for a future terminal read.
 func (cfg *wakeConfig) staleReleaseAt(read, base time.Time, armed bool) (time.Time, string, bool) {
@@ -401,7 +414,7 @@ func (cfg *wakeConfig) staleReleaseAt(read, base time.Time, armed bool) (time.Ti
 	}
 	release, kind := base.Add(stale), "read"
 	g := cfg.inputGuard
-	if armed && read.After(g.lastSubmit) && g.draftSensorRunning.Load() {
+	if armed && g.draftKeyAfterSubmit(read) && g.draftSensorRunning.Load() {
 		keyAt := g.lastKeyAtTime()
 		if keyAt.After(g.lastSubmit) {
 			kind = "draft"
@@ -414,6 +427,20 @@ func (cfg *wakeConfig) staleReleaseAt(read, base time.Time, armed bool) (time.Ti
 		}
 	}
 	return release, kind, true
+}
+
+func (g *wakeInputGuard) draftKeyAfterSubmit(read time.Time) bool {
+	keyAt := g.lastKeyAtTime()
+	if !keyAt.After(g.lastSubmit) || !read.After(g.lastSubmit) {
+		return false
+	}
+	if !keyAt.Before(g.lastSubmit.Add(submitEnterGrace)) {
+		return true
+	}
+	// A later-second read stamp, or one earlier than the watcher key, cannot
+	// order Enter against the submit. Same-second evidence at or after the key
+	// keeps Enter followed by real typing on the draft hold.
+	return !read.Before(keyAt) && !read.Truncate(time.Second).After(g.lastSubmit.Truncate(time.Second))
 }
 
 // enterHeld reports whether an Enter that carries no text must not be

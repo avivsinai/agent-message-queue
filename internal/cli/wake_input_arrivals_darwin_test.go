@@ -207,6 +207,7 @@ func TestWakeDraftSensorLaterSubmitRetimesScheduledDraftHold(t *testing.T) {
 
 func TestWakeDraftSensorLaterFocusDoesNotExtendDraft(t *testing.T) {
 	h := newInjectedDraftSensor(t)
+	h.submitAt = h.now.Add(-2 * time.Second)
 	h.cfg.inputGuard.recordInputArrival(1, h.now)
 	keyAt := h.cfg.inputGuard.lastKeyAtTime()
 	h.now = keyAt.Add(2 * time.Minute)
@@ -217,6 +218,7 @@ func TestWakeDraftSensorLaterFocusDoesNotExtendDraft(t *testing.T) {
 
 func TestWakeDraftSensorHebrewWaitsFiveMinutes(t *testing.T) {
 	h := newInjectedDraftSensor(t)
+	h.submitAt = h.now.Add(-2 * time.Second)
 	h.cfg.inputGuard.recordInputArrival(2, h.now)
 	h.lastRead = h.now
 	keyAt := h.cfg.inputGuard.lastKeyAtTime()

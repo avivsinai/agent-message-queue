@@ -249,6 +249,9 @@ func newDraftInputHoldPresenceTest(t *testing.T) *wakeHoldHarness {
 	h, read, _ := guardedClaudeDoorbell(t)
 	readKeysForTest(read, "draft")
 	h.cfg.inputGuard.draftSensorRunning.Store(true)
+	submittedAt := time.Now().Add(-10 * time.Second)
+	h.cfg.inputGuard.lastSubmit = submittedAt
+	h.cfg.inputGuard.submitTime = func() time.Time { return submittedAt }
 	h.cfg.inputGuard.lastKeyAt.Store(time.Now().UnixNano())
 	writeEmptyInputHoldPresenceFixture(t, h)
 	h.send("pending", "normal")

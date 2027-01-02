@@ -918,6 +918,7 @@ func (l *wakeLoop) run(maintenanceTicks, settingsTicks <-chan time.Time) error {
 
 		case <-settingsTicks:
 			l.cfg.observeArmedInput()
+			l.scheduleDoorbellDeadline()
 			// The owner's command queue sits in the agent directory too, so
 			// this tick also serves it.
 			serveWakeCommands(&l.cfg)
