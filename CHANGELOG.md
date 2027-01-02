@@ -8,6 +8,14 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.353.0](https://github.com/avivsinai/agent-message-queue/compare/v0.352.0...v0.353.0) (2027-01-02)
+
+
+### Bug Fixes
+
+* **board:** show a Claude report that has no limit numbers ([#3418](https://github.com/avivsinai/agent-message-queue/issues/3418)) ([210b8ea](https://github.com/avivsinai/agent-message-queue/commit/210b8ea4f4e4f297b28c7401d03dd4d6925acee9))
+* **board:** show answered question details ([#3416](https://github.com/avivsinai/agent-message-queue/issues/3416)) ([26ce2e9](https://github.com/avivsinai/agent-message-queue/commit/26ce2e9be7e4f90cc1fde3cd08886b3f10e63bd1))
+
 ## [0.352.0](https://github.com/avivsinai/agent-message-queue/compare/v0.351.0...v0.352.0) (2027-01-02)
 
 
