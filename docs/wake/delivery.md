@@ -407,10 +407,10 @@ hold when the key is at least two seconds later than the last submit stamp
 and the terminal's last read is more than one second later. The one-second
 margin excludes a pre-submit read that Darwin rounded up to the next second.
 A key inside the two-second grace is treated as the submit Enter, so any draft
-whose last key is inside the grace gets only the ordinary read release. The
-first observation of a future read stamp times that ordinary release; it does
-not prove that the read followed the submit. A typed-doorbell seat without a
-stamp keeps
+whose last key is inside the grace gets only the ordinary read release. A
+future read stamp cannot order the key against the submit, so it gets only the
+ordinary release timed from its first observation. A typed-doorbell seat
+without a stamp keeps
 `input_stale_for`. A hook-doorbell seat keeps its
 five-minute minimum. The release is the later of the last key plus five
 minutes and the ordinary read release. Focus, mouse and

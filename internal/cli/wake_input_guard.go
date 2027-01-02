@@ -257,11 +257,13 @@ func (cfg *wakeConfig) retimeInputHold(state ttyInputState) {
 		return
 	}
 	now := cfg.wakeDoorbellNow()
-	base := state.lastRead
+	read := state.lastRead
+	base := read
 	if base.After(now) {
 		base = g.seenFutureRead(base, now)
+		read = time.Time{}
 	}
-	if release, kind, ok := cfg.staleReleaseAt(state.lastRead, base, true); ok {
+	if release, kind, ok := cfg.staleReleaseAt(read, base, true); ok {
 		cfg.setInputHold(release, kind)
 		cfg.retryWhenInputStale(now)
 		persistWakeDoorbellStatusBestEffort(cfg)
@@ -332,7 +334,7 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 		// A clock step can leave a valid read stamp in the future. Its age is
 		// unknown, so the release time runs from when the wake first saw it.
 		since := g.seenFutureRead(state.lastRead, now)
-		if release, kind, ok := cfg.staleReleaseAt(state.lastRead, since, armed); ok && state.pendingBytes == 0 {
+		if release, kind, ok := cfg.staleReleaseAt(time.Time{}, since, armed); ok && state.pendingBytes == 0 {
 			if !now.Before(release) {
 				return inputStale
 			}
@@ -408,8 +410,8 @@ func (cfg *wakeConfig) staleReleaseFor() time.Duration {
 const submitEnterGrace = 2 * time.Second
 
 // staleReleaseAt combines the ordinary read wait with the likely-draft wait.
-// read is the terminal's last read; base is instead the first observation time
-// for a future read, which cannot prove that the read followed a submit.
+// read is a normally ordered terminal read and zero for a future read. base is
+// the first observation time for a future read, which gets no draft hold.
 func (cfg *wakeConfig) staleReleaseAt(read, base time.Time, armed bool) (time.Time, string, bool) {
 	stale := cfg.staleReleaseFor()
 	if stale <= 0 {

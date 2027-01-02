@@ -125,6 +125,19 @@ func TestWakeDraftSensorLateWatcherWithReadAtSubmitUsesReadRelease(t *testing.T)
 	}
 }
 
+// Review finding: a clock-stepped future read cannot order a delayed Enter after its submit.
+func TestWakeDraftSensorFutureReadDelayedEnterUsesObservationRelease(t *testing.T) {
+	h := newInjectedDraftSensor(t)
+	firstSeen := h.now
+	h.submitAt = firstSeen.Add(-10 * time.Second)
+	h.lastRead = firstSeen.Add(time.Hour)
+	h.cfg.inputGuard.recordInputArrival(1, firstSeen.Add(-5*time.Second))
+	h.expectRelease(firstSeen.Add(30 * time.Second))
+	if got := h.cfg.inputGuard.staleKind; got != "read" {
+		t.Fatalf("hold kind = %q, want read", got)
+	}
+}
+
 // Review finding: typing that continues past the submit grace must hold the new draft.
 func TestWakeDraftSensorTypingAfterSubmitGraceHolds(t *testing.T) {
 	h := newInjectedDraftSensor(t)
@@ -239,11 +252,15 @@ func TestWakeDraftSensorRetimeFutureReadUsesFirstObservation(t *testing.T) {
 	h.cfg.inputGuard.sample = func() (ttyInputState, error) {
 		return ttyInputState{hasLastRead: true, lastRead: t0.Add(400 * time.Second)}, nil
 	}
-	h.now = t0.Add(162 * time.Second)
+	h.cfg.inputGuard.recordInputArrival(1, submitted.Add(3*time.Second))
+	h.now = t0.Add(165 * time.Second)
 	h.cfg.observeArmedInput()
 	want := h.now.Add(30 * time.Second)
 	if got := h.cfg.inputGuard.staleAt; !got.Equal(want) {
 		t.Fatalf("future-read hold = %s, want first observation release %s", got.Sub(t0), want.Sub(t0))
+	}
+	if got := h.cfg.inputGuard.staleKind; got != "read" {
+		t.Fatalf("future-read hold kind = %q, want read", got)
 	}
 	if got := h.deadline(); !got.Equal(want) {
 		t.Fatalf("future-read deadline = %s, want %s", got.Sub(t0), want.Sub(t0))
