@@ -1172,6 +1172,9 @@ func claudeDialogHookCheck(version dialogguard.ClaudeVersion, known bool) (docto
 	result := doctorCheck{Name: "Claude dialog hook", Status: status, Message: check.Message, dialogHookNeedsInstall: needsInstall}
 	if check.State == dialogguard.Unreadable {
 		result.dialogHookReadErr = errors.New(check.Message)
+		if check.ReadError() != nil {
+			result.dialogHookReadErr = dialogHookErrorCause(check.ReadError())
+		}
 	}
 	return result, true
 }

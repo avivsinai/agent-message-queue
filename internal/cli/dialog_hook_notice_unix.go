@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"errors"
 	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
@@ -18,8 +19,12 @@ func dialogHookStatus(harness string) (string, bool, error) {
 		name = "settings.json"
 	}
 	settings := filepath.Join(dir, name)
-	if describeMissingDir(dir) != "" {
+	switch state := describeMissingDir(dir); state {
+	case "":
+	case "absent":
 		return settings, true, nil
+	default:
+		return settings, false, errors.New(state)
 	}
 	checks := map[string]func() (doctorCheck, bool){
 		"claude": func() (doctorCheck, bool) { return claudeDialogHookCheck(dialogguard.ClaudeVersion{}, false) },
@@ -31,4 +36,14 @@ func dialogHookStatus(harness string) (string, bool, error) {
 		return settings, false, check.dialogHookReadErr
 	}
 	return settings, present && check.dialogHookNeedsInstall, nil
+}
+
+func dialogHookErrorCause(err error) error {
+	for {
+		next := errors.Unwrap(err)
+		if next == nil {
+			return err
+		}
+		err = next
+	}
 }

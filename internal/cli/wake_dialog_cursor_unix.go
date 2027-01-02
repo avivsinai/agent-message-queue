@@ -167,8 +167,8 @@ func checkCursorDialogHook() (doctorCheck, bool) {
 	for _, event := range cursorDialogHookEvents {
 		found, err := hookfile.MarkedCursorHookCommandsAt(path, event, wakeDialogHookMarker)
 		if err != nil {
-			check.Message = fmt.Sprintf("read %s: %v", path, err)
-			check.dialogHookReadErr = fmt.Errorf("read %s: %w", path, err)
+			check.Message = err.Error()
+			check.dialogHookReadErr = dialogHookErrorCause(err)
 			return check, true
 		}
 		if len(found) == 0 {
@@ -189,8 +189,8 @@ func checkCursorDialogHook() (doctorCheck, bool) {
 		return check, true
 	}
 	if raw, err := os.ReadFile(path); err != nil {
-		check.Message = fmt.Sprintf("read %s: %v", path, err)
-		check.dialogHookReadErr = fmt.Errorf("read %s: %w", path, err)
+		check.Message = err.Error()
+		check.dialogHookReadErr = dialogHookErrorCause(err)
 		return check, true
 	} else if err := hookfile.ValidateCursorHooks(raw); err != nil {
 		check.Message = fmt.Sprintf("Cursor ignores %s: %v; %s", path, err, remedy)

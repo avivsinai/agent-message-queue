@@ -12,7 +12,7 @@ type dialogHookNotice = dialogguard.HookNotice
 func dialogHookNoticeFor(harness, settings string, err error) dialogHookNotice {
 	message := fmt.Sprintf("%s dialog hook is missing or stale, so a wake doorbell can answer an open approval dialog. Install: amq wake install-dialog-hook --harness %s", harness, harness)
 	if err != nil {
-		message = fmt.Sprintf("%s dialog hook could not be checked: %v. Install: amq wake install-dialog-hook --harness %s", harness, err, harness)
+		message = fmt.Sprintf("%s dialog hook could not be checked: %v. Fix or remove %s, then run amq setup again.", harness, err, settings)
 	}
 	return dialogHookNotice{Harness: harness, Settings: settings, Message: message}
 }

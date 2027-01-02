@@ -41,7 +41,11 @@ const (
 type Check struct {
 	State   string
 	Message string
+	err     error
 }
+
+// ReadError returns the settings read failure when State is Unreadable.
+func (c Check) ReadError() error { return c.err }
 
 // EntriesSince is the first AMQ release whose wake reads .wake.dialog as a
 // directory of entries. An older wake reads it only as a regular file and

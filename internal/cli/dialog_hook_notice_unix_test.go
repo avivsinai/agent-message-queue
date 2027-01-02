@@ -82,16 +82,6 @@ func dialogHookNoticeSettingsPath(t *testing.T, harness string) string {
 	return filepath.Join(dir, name)
 }
 
-func assertDialogHookReadErrorNotice(t *testing.T, harness string) {
-	t.Helper()
-	before := snapshotLaunchTree(t, os.Getenv("HOME"))
-	notices := dialogHookNotices(dialogHookNoticeAgents(harness))
-	if len(notices) != 1 || notices[0].Harness != harness || !strings.Contains(notices[0].Message, "could not be checked") {
-		t.Fatalf("read-error notices = %+v", notices)
-	}
-	assertDialogHookHomeUnchanged(t, before)
-}
-
 func TestDialogHookNoticeRealStatus(t *testing.T) {
 	for _, harness := range []string{"claude", "codex", "cursor"} {
 		t.Run(harness+" missing", func(t *testing.T) {
@@ -166,13 +156,23 @@ func TestDialogHookNoticeRealStatus(t *testing.T) {
 func TestDialogHookNoticeReadErrors(t *testing.T) {
 	for _, harness := range []string{"claude", "codex", "cursor"} {
 		t.Run(harness+" malformed settings", func(t *testing.T) {
-			// Review finding: malformed settings looked like a verified installed hook.
+			// Review finding: malformed settings looked verified and the notice repeated paths or exposed Go types.
 			isolateDialogHookNotice(t)
 			path := dialogHookNoticeSettingsPath(t, harness)
-			if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+			contents, reason := "{", "settings is not a complete JSON object; refusing"
+			if harness == "codex" {
+				contents, reason = `{"hooks":"x"}`, "hooks is not an object"
+			}
+			if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			assertDialogHookReadErrorNotice(t, harness)
+			before := snapshotLaunchTree(t, os.Getenv("HOME"))
+			notices := dialogHookNotices(dialogHookNoticeAgents(harness))
+			want := fmt.Sprintf("%s dialog hook could not be checked: %s. Fix or remove %s, then run amq setup again.", harness, reason, path)
+			if len(notices) != 1 || notices[0].Message != want || strings.Count(notices[0].Message, path) != 1 {
+				t.Fatalf("read-error notices = %+v, want %q with one path", notices, want)
+			}
+			assertDialogHookHomeUnchanged(t, before)
 		})
 		t.Run(harness+" unreadable settings", func(t *testing.T) {
 			// Review finding: a settings read failure produced no notice.
@@ -199,6 +199,72 @@ func TestDialogHookNoticeReadErrors(t *testing.T) {
 			assertDialogHookHomeUnchanged(t, before)
 		})
 	}
+	t.Run("harness home is not a directory", func(t *testing.T) {
+		// Review finding: a harness home that cannot be checked was reported as a missing hook.
+		isolateDialogHookNotice(t)
+		dir, err := dialogHarnessHomeDir("claude")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir, []byte("not a directory"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := snapshotLaunchTree(t, os.Getenv("HOME"))
+		notices := dialogHookNotices(dialogHookNoticeAgents("claude"))
+		if len(notices) != 1 || !strings.Contains(notices[0].Message, "could not be checked") {
+			t.Fatalf("home-error notices = %+v", notices)
+		}
+		assertDialogHookHomeUnchanged(t, before)
+	})
+	t.Run("unreadable codex config", func(t *testing.T) {
+		// Review finding: an unreadable Codex config.toml was dropped and looked untrusted.
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores filesystem permission denials")
+		}
+		isolateDialogHookNotice(t)
+		installDialogHookForNoticeTest(t, "codex")
+		path := filepath.Join(os.Getenv("CODEX_HOME"), "config.toml")
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := snapshotLaunchTree(t, os.Getenv("HOME"))
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+		notices := dialogHookNotices(dialogHookNoticeAgents("codex"))
+		if len(notices) != 1 || !strings.Contains(notices[0].Message, "could not be checked") {
+			t.Fatalf("config-error notices = %+v", notices)
+		}
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		assertDialogHookHomeUnchanged(t, before)
+	})
+	t.Run("malformed codex requirements", func(t *testing.T) {
+		// Review finding: a malformed Codex requirements.toml was dropped and looked untrusted.
+		isolateDialogHookNotice(t)
+		installDialogHookForNoticeTest(t, "codex")
+		if err := os.WriteFile(codexRequirementsPath, []byte("["), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := snapshotLaunchTree(t, os.Getenv("HOME"))
+		notices := dialogHookNotices(dialogHookNoticeAgents("codex"))
+		if len(notices) != 1 || !strings.Contains(notices[0].Message, "could not be checked") {
+			t.Fatalf("requirements-error notices = %+v", notices)
+		}
+		assertDialogHookHomeUnchanged(t, before)
+	})
+	t.Run("missing codex config files stay quiet", func(t *testing.T) {
+		// Review finding: missing Codex config files must not become read errors.
+		isolateDialogHookNotice(t)
+		installDialogHookForNoticeTest(t, "codex")
+		before := snapshotLaunchTree(t, os.Getenv("HOME"))
+		if notices := dialogHookNotices(dialogHookNoticeAgents("codex")); len(notices) != 0 {
+			t.Fatalf("missing-config notices = %+v", notices)
+		}
+		assertDialogHookHomeUnchanged(t, before)
+	})
 	t.Run("disabled claude stays quiet", func(t *testing.T) {
 		// Review finding: read-error reporting must not turn an intentionally disabled Claude hook into an error.
 		isolateDialogHookNotice(t)
@@ -365,9 +431,11 @@ func TestDialogHookNoticeText(t *testing.T) {
 }
 
 func TestDialogHookNoticeStatusError(t *testing.T) {
-	// Review finding: an unknown home state was described as a missing or stale hook.
-	notice := dialogHookNoticeFor("claude", "", errors.New("home unavailable"))
-	if !strings.Contains(notice.Message, "could not be checked") || strings.Contains(notice.Message, "missing or stale") {
-		t.Fatalf("status error message = %q", notice.Message)
+	// Review finding: a read error offered an install command that would fail on the same file.
+	const settings = "/fixture/claude/settings.json"
+	notice := dialogHookNoticeFor("claude", settings, errors.New("invalid JSON"))
+	want := "claude dialog hook could not be checked: invalid JSON. Fix or remove " + settings + ", then run amq setup again."
+	if notice.Message != want || strings.Contains(notice.Message, "Install:") {
+		t.Fatalf("status error message = %q, want %q", notice.Message, want)
 	}
 }
