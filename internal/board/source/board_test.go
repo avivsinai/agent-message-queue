@@ -111,15 +111,15 @@ func (f fakeRunner) beadsBackend() string {
 
 func outputs(threadOpen string) map[string]string {
 	return map[string]string{
-		"amq env --json":                                      "env.json",
-		"amq session list --json":                             "session-list.json",
-		"amq who --json":                                      "who.json",
-		"amq doctor --facts --all-sessions --json":            "doctor-facts.json",
-		"amq launch close --session s1 --dry-run --json":      "launch-close-s1.json",
-		"amq launch close --session s2 --dry-run --json":      "launch-close-s2.json",
-		"amq thread open --all-sessions --include-base --json":               threadOpen,
-		"bd --readonly --sandbox info --json":                 "bd-info.json",
-		"bd --readonly --sandbox list --json --all --limit 0": "bd-list.json",
+		"amq env --json":                                       "env.json",
+		"amq session list --json":                              "session-list.json",
+		"amq who --json":                                       "who.json",
+		"amq doctor --facts --all-sessions --json":             "doctor-facts.json",
+		"amq launch close --session s1 --dry-run --json":       "launch-close-s1.json",
+		"amq launch close --session s2 --dry-run --json":       "launch-close-s2.json",
+		"amq thread open --all-sessions --include-base --json": threadOpen,
+		"bd --readonly --sandbox info --json":                  "bd-info.json",
+		"bd --readonly --sandbox list --json --all --limit 0":  "bd-list.json",
 	}
 }
 

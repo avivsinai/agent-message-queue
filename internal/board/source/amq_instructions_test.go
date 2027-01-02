@@ -17,9 +17,9 @@ import (
 func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
 	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
 	runner := captureRunner{
-		"amq env --json":                        []byte(`{}`),
-		"amq session list --json":               []byte(`{"sessions":[]}`),
-		"amq who --json":                        []byte(`[]`),
+		"amq env --json":          []byte(`{}`),
+		"amq session list --json": []byte(`{"sessions":[]}`),
+		"amq who --json":          []byte(`[]`),
 		"amq thread open --all-sessions --include-base --json": []byte(`{"schema":"amq/thread-open/v1"}`),
 		"amq instruction list --me user --state open --include-deviations --json": []byte(`[
 			{"record":{"message_id":"open-1","type":"instruction","words":"Review the release evidence.","created":"2026-01-02T11:00:00Z"},"lifecycle":{"type":"instruction","state":"open","current_id":"promote-1","promotion_id":"promote-1","promoted_at":"2026-01-02T12:00:00Z","assignee":"worker-a"}},
@@ -341,7 +341,7 @@ func TestAMQReadsUnrecordedTimesSeparately(t *testing.T) {
 	}
 	runner := captureRunner{
 		"amq env --json": []byte(`{}`), "amq session list --json": []byte(`{"sessions":[]}`), "amq who --json": []byte(`[]`),
-		"amq thread open --all-sessions --include-base --json":                                   []byte(`{"schema":"amq/thread-open/v1"}`),
+		"amq thread open --all-sessions --include-base --json":                    []byte(`{"schema":"amq/thread-open/v1"}`),
 		"amq instruction list --me user --state open --include-deviations --json": []byte(`[]`),
 		"amq instruction list --me user --json":                                   data,
 	}
