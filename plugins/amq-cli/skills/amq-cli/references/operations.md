@@ -326,11 +326,22 @@ cannot resume or close it. Your terminal opens and closes the pane. For
 example, from a seat in a Rex pane, in the project directory:
 
 ```bash
-rex split -b "$REX_BLOCK" --split=below --focus=false --keep-open --json -- \
-  amq coop exec --root "$AM_ROOT" --me helper --no-init --no-gitignore \
+rex split -b "$REX_BLOCK" --split=right --ratio 30 --focus=false --keep-open --json -- \
+  amq coop exec --root "$AM_ROOT" --me helper --no-init \
   claude -- --model haiku 'You are an on-demand AMQ seat. Run amq drain --include-body. Do each task, answer it once with amq reply --id <message id> --kind status --labels done --notify wake --body "<result>", then end your turn.'
 amq send --to helper --kind todo --body @task.md
 ```
+
+In another terminal, keep the `amq coop exec` part and change what opens it:
+
+| Terminal | Open | Pane ID | Close |
+|----------|------|---------|-------|
+| Rex | `rex split`, as above | `.block_ids[0]` in the JSON | `rex block close <id>` |
+| tmux | `tmux split-window -d -h -l 30% -t "$TMUX_PANE" -P -F '#{pane_id}'` | the printed line | `tmux kill-pane -t <id>` |
+
+Keep your own pane's size: split it once, to the right, and open each further
+seat by splitting a pane in that column downward (`-b <id> --split=below` in
+Rex, `-v -t <id>` in tmux).
 
 - Open it only within what the owner agreed to, in a pane the owner can see.
   The owner answers its trust and permission prompts. Never pass a
@@ -340,8 +351,7 @@ amq send --to helper --kind todo --body @task.md
   `ZAP_UNADMITTED`, which prints its path.
 - Use one handle for each kind of helper. Opening it again reuses the mailbox;
   a handle with a live wake is refused.
-- Wait for its `done` reply, then close the pane by the block ID that
-  `rex split` printed. `amq send` still accepts mail for a closed seat, and
+- Wait for its `done` reply before you close the pane. `amq send` still accepts mail for a closed seat, and
   that mail waits until the seat opens again.
 
 ### Standalone wake interrupt safety
