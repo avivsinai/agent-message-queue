@@ -45,8 +45,9 @@ A coordinator may run `amq launch --session <team> --resume-only` from the hub f
 
 ## Add an agent
 
-- **A seat that stays** does more than one task or needs mail. Prepare its role file, then give the owner the exact preview and add commands from [Add a seat to a running launch](../amq-cli/references/operations.md#add-a-seat-to-a-running-launch). The owner runs both and answers the trust prompt; never answer it yourself.
+- **A seat that stays** belongs to the team: it is declared, and launch can resume and close it. Prepare its role file, then give the owner the exact preview and add commands from [Add a seat to a running launch](../amq-cli/references/operations.md#add-a-seat-to-a-running-launch). The owner runs both and answers the trust prompt; never answer it yourself.
 - **A one-off task** needs no seat. Use your harness's own subagent. If the task needs another harness or may ask for permission, start the agent in a visible pane of the terminal the owner uses, never in the background: there nobody can answer a prompt, and the agent stops. It has no mailbox, so name a result file in its brief and read that file before you close the pane.
+- **An on-demand seat** is such an agent with a mailbox: it takes tasks by mail and you close it when they are done. Open one only when the owner has already agreed to the harness, the model and how many may run at once; choose among those by the task. Only a standing yes to on-demand seats counts: not silence, not a yes for one earlier task, and not an approved launch. See [Open an on-demand seat](../amq-cli/references/operations.md#open-an-on-demand-seat). It never replaces a launch, `seat add` or team request that was refused or still waits for the owner.
 
 ## Briefs and bead minimum
 
