@@ -1886,7 +1886,7 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		}
 		stale := map[string]bool{}
 		for i, nr := range a.Input.Results {
-			if nr.Name == "amq" && !nr.Result.FollowsRead {
+			if nr.Name == "amq" && (nr.Result.ReadFailed || len(nr.Result.FollowReadErrors) != 0) {
 				if old, ok := previous[nr.Name]; ok && old.Result.Status == StatusOK && !old.Result.ReadFailed {
 					a.Input.Results[i].Result.Follows = slices.Clone(old.Result.Follows)
 					a.Input.Results[i].Result.FollowsRead = false
