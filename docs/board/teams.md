@@ -43,7 +43,7 @@ first provider. With no `--harness`, the command lists installed claude, codex,
 agy, and pi executables and prints a complete two-provider example.
 
 The helper validates the canonical Git worktree root, appends `commands` to the
-launcher preference, and prints the lead model that New team uses. Repeating
+launcher preference, and prints the default lead model for `team new`. Repeating
 it with the same name and path merges new providers and launchers in argument
 order without duplicates and prints `Updated team repository`. Equal existing
 values are no-ops. Conflicting model aliases, `--base`, or `--default-coder`
@@ -60,7 +60,9 @@ native Windows terminal supervision is not a contract; see
 
 `amq team defaults` saves owner-only lead, coder, consultant, and launcher
 defaults in `~/.amq/team-defaults.json`. Without saved defaults, the lead runs
-the lead model of the repository. There is one coder: the first
+the repository model unless you pass `--lead`. If the catalog omits the
+harness default, the CLI uses the first model in sorted alias order.
+The interactive form leaves that choice to you. One coder uses the first
 `--default-coder` of the `team.roots` entry on its primary provider, or else a
 coder like the lead.
 `amq team new` resolves the repository of the path, or of the current

@@ -11,5 +11,6 @@ type doctorCheck struct {
 	dialogHookNeedsInstall bool
 	// dialogHookReadErr distinguishes an unknown settings state from a hook
 	// that is installed but disabled or waiting for a harness trust decision.
-	dialogHookReadErr error
+	dialogHookReadErr  error
+	dialogHookReadPath string
 }

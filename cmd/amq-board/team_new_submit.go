@@ -167,7 +167,7 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		if err != nil {
 			return err
 		}
-		options.leadModel = board.MergedNewTeamLeadModel(cfg.Board.TeamRoots, repository)
+		options.roots = cfg.Board.TeamRoots
 		options.unlisted = !listed
 		// The hub folder gives the launcher only when no flag and no saved
 		// default does, so its file is read only then.

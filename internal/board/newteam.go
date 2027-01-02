@@ -159,11 +159,11 @@ func (r TeamRepository) LeadModel() string {
 	if r.Harness == launch.ClaudeProvider {
 		return newTeamClaudeModelID
 	}
-	aliases := make([]string, 0, len(r.Models))
-	for alias := range r.Models {
-		aliases = append(aliases, alias)
-	}
-	slices.Sort(aliases)
+	return r.firstModel()
+}
+
+func (r TeamRepository) firstModel() string {
+	aliases := slices.Sorted(maps.Keys(r.Models))
 	if len(aliases) == 0 {
 		return ""
 	}
@@ -424,7 +424,13 @@ func MergedNewTeamLeadModel(configured []TeamRepository, merged TeamRepository) 
 			break
 		}
 	}
-	return newTeamFormLeadModel(merged)
+	if len(merged.Models) == 0 {
+		return merged.LeadModel()
+	}
+	if model := newTeamFormLeadModel(merged); model != "" {
+		return model
+	}
+	return merged.firstModel()
 }
 
 // MergeNewTeamRepositories combines roots that name the same folder. The
