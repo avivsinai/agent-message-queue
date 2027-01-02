@@ -207,6 +207,8 @@ func TestWakeSubmitStampHooks(t *testing.T) {
 		ownIdentity, wantStamp       bool
 	}{
 		{name: "Claude own seat", harness: "claude", mode: wakeInjectModeRaw, session: "local", ownIdentity: true, wantStamp: true},
+		// Review finding: a Claude seat started with --agent names that agent in its own prompts.
+		{name: "Claude own seat with --agent", harness: "claude", mode: wakeInjectModeRaw, session: "local", agentType: "reviewer", ownIdentity: true, wantStamp: true},
 		{name: "Cursor own seat", harness: "cursor", mode: wakeInjectModeRaw, session: "cursor-local", ownIdentity: true, wantStamp: true},
 		// Review finding: Codex ran UserPromptSubmit through close without recording the submit.
 		{name: "Codex own seat", harness: "codex", mode: wakeInjectModeRaw, session: thread, ownIdentity: true, wantStamp: true},
