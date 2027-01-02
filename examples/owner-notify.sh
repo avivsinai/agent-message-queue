@@ -119,10 +119,10 @@ amq owner watch --json | while IFS= read -r line; do
 		fi
 	done
 
-	# A partial first list can miss requests. Later counts keep each request that
-	# the watch may have missed, so a lower one is real even on a partial list.
-	event=$(printf '%s\n' "$line" | jq -r '.event // ""')
-	if [ "$open" -lt "$last_count" ] && { [ "$complete" = true ] || [ "$event" != snapshot ]; }; then
+	# A lower count is real after a closed request, on a complete list, or on a
+	# first list that read every file. An unread file can hide a request.
+	lower=$(printf '%s\n' "$line" | jq -r '.event == "closed" or (.event == "snapshot" and .coverage.skipped == [] and .coverage.unresolved_lineage == [])')
+	if [ "$open" -lt "$last_count" ] && { [ "$complete" = true ] || [ "$lower" = true ]; }; then
 		last_count=$open
 		write_count || exit 1
 	fi

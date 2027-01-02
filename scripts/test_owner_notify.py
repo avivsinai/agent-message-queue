@@ -230,23 +230,32 @@ class OwnerNotifyTest(unittest.TestCase):
         ])
         self.assertEqual(count.read_text(encoding="utf-8"), "2\n")
 
-    def test_count_notice_repeats_on_a_list_that_is_never_complete(self) -> None:
+    def test_count_on_a_list_that_is_never_complete(self) -> None:
         # Review of #3423: one old ambiguous reply keeps every line partial. The
-        # count never fell, so a request after an answered one sent no notice.
+        # saved count never fell, so a new request sent no notice. An unread
+        # file at a restart must still not repeat a notice.
         self.secret.write_text(f'url = "{self.service.url}/owner-topic"\n', encoding="utf-8")
         self.secret.chmod(0o600)
         self.service.fail_requests = set()
-        result = self.run_notifier([
-            {"event": "snapshot", "open": 2, "coverage": {"complete": False}, "requests": [], "follows": []},
-            {"event": "closed", "open": 1, "complete": False, "follows": []},
-            {"event": "opened", "open": 2, "complete": False, "follows": []},
-        ])
-        notice = "AMQ: at least 2 requests waiting (the list is incomplete). " + BOARD
-        self.assertEqual(self.texts(self.service.requests), [
-            notice,
-            notice,
-            "AMQ notices stopped. Restart the notifier. " + BOARD,
-        ], result.stderr)
+        ambiguous = {"complete": False, "skipped": [], "unresolved_lineage": []}
+        unread = {**ambiguous, "skipped": [{"path": "q.md", "error": "permission denied"}]}
+        for lines, want in [
+            ([{"event": "snapshot", "open": 2, "coverage": ambiguous},
+              {"event": "closed", "open": 1, "complete": False},
+              {"event": "opened", "open": 2, "complete": False}], 2),
+            # One more was answered while the notifier was stopped.
+            ([{"event": "snapshot", "open": 1, "coverage": ambiguous},
+              {"event": "opened", "open": 2, "complete": False}], 1),
+            ([{"event": "snapshot", "open": 1, "coverage": unread},
+              {"event": "heartbeat", "open": 1, "complete": False},
+              {"event": "opened", "open": 2, "complete": True}], 0),
+        ]:
+            with self.subTest(lines=lines):
+                self.service.requests.clear()
+                result = self.run_notifier(lines)
+                self.assertEqual(self.texts(self.service.requests), [
+                    "AMQ: at least 2 requests waiting (the list is incomplete). " + BOARD,
+                ] * want + ["AMQ notices stopped. Restart the notifier. " + BOARD], result.stderr)
 
     def test_ntfy_redirect_retries_without_advancing_state(self) -> None:
         self.secret.write_text(f'url = "{self.service.url}/owner-topic"\n', encoding="utf-8")
