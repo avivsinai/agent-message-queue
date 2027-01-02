@@ -159,6 +159,11 @@ func (store *TrustStore) Replace(record TrustRecord) error {
 	if err := validateTrustRecord(record); err != nil {
 		return err
 	}
+	// Replacing launch authority revokes any board resume grant for the old
+	// authority. Remove it first so a failed replacement cannot leave it valid.
+	if err := store.removeFiles(resumeGrantFilename); err != nil {
+		return err
+	}
 	return store.writeStateJSON("trust.json", record)
 }
 
@@ -242,7 +247,7 @@ func (store *TrustStore) readWithLegacyFallback() (record TrustRecord, legacy bo
 }
 
 func (store *TrustStore) remove() error {
-	return store.removeFiles("trust.json", "facts.json")
+	return store.removeFiles("trust.json", "facts.json", resumeGrantFilename)
 }
 
 func (store *TrustStore) removeFiles(names ...string) error {
@@ -341,10 +346,20 @@ func (store *TrustStore) readStateFile(dir, name string) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	if info.Mode().Perm() != 0o600 {
-		return nil, fmt.Errorf("trust record permissions are %04o, want 0600", info.Mode().Perm())
+	label := "trust record"
+	var reader io.Reader = file
+	if name == resumeGrantFilename {
+		label = "resume grant"
+		reader = io.LimitReader(file, resumeGrantFileLimit+1)
 	}
-	return io.ReadAll(file)
+	if info.Mode().Perm() != 0o600 {
+		return nil, fmt.Errorf("%s permissions are %04o, want 0600", label, info.Mode().Perm())
+	}
+	data, err := io.ReadAll(reader)
+	if name == resumeGrantFilename && len(data) > resumeGrantFileLimit {
+		return nil, fmt.Errorf("resume grant exceeds %d bytes: %w", resumeGrantFileLimit, fsq.ErrTooLarge)
+	}
+	return data, err
 }
 
 func validateTrustRecord(record TrustRecord) error {

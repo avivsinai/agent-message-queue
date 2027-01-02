@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
 )
 
 func TestTeamRequestSignoffBindsTheSavedPlanAndDecision(t *testing.T) {
@@ -124,5 +126,14 @@ func testTeamRequestSignoffRoundTrip(t *testing.T, state, option string) {
 	submitted := fixture.submissions[0]
 	if submitted.ActionID != q.ActionID || submitted.Item != q.ActionID || submitted.Option != option || submitted.Expect != record.TeamRequest.PlanDigest {
 		t.Fatalf("submitted request = %+v", submitted)
+	}
+	assertion, ok := submitted.SignoffAssertion()
+	if !ok || assertion.Challenge != fields["challenge"] || assertion.Nonce != fields["nonce"] || assertion.Origin != "http://localhost:1234" ||
+		assertion.ClientData != clientData || assertion.Authenticator != authenticator || assertion.Signature != signature || assertion.Option != option {
+		t.Fatalf("submitted assertion = %+v, %t", assertion, ok)
+	}
+	fingerprint, err := passkey.Fingerprint(fixture.key)
+	if err != nil || submitted.SignoffKeyFingerprint() != fingerprint {
+		t.Fatalf("submitted key fingerprint = %q, want %q (%v)", submitted.SignoffKeyFingerprint(), fingerprint, err)
 	}
 }

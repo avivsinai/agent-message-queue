@@ -77,13 +77,17 @@ func (s Store) TeamRequestSignoffDigest(q AnswerRequest, rootID string, _ time.T
 	if decision == TeamRequestCheckAgain {
 		decision = TeamRequestApprove
 	}
+	return teamRequestSignoffDigest(rootID, q.ActionID, decision, request.Request, request.PlanDigest)
+}
+
+func teamRequestSignoffDigest(rootID, actionID, decision string, request TeamCreateRequest, planDigest string) (string, error) {
 	canonical, err := json.Marshal(struct {
 		Version    string
 		ActionID   string
 		Decision   string
 		Request    TeamCreateRequest
 		PlanDigest string
-	}{"amq-team-request-signoff-v1", q.ActionID, decision, request.Request, request.PlanDigest})
+	}{"amq-team-request-signoff-v1", actionID, decision, request, planDigest})
 	if err != nil {
 		return "", errors.New("team request approval could not be encoded")
 	}

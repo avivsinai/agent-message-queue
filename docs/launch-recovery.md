@@ -186,6 +186,10 @@ with `no_saved_conversation`. After confirming that the old team has ended,
 use the same `amq launch` command without `--resume-only` to start such a
 seat with a new conversation.
 
+`resume-grant.json` sits beside `trust.json` and is trusted to the same degree
+as `trust.json`. Its passkey evidence and the board record's expiry window
+limit replay when its local digest or creation time is edited.
+
 ## Interrupted creation
 
 A per-seat Git worktree has a separate registry boundary. A cancellation lets an already-authorized `git worktree add` finish, instead of killing Git between registry and checkout writes. Later checks still stop on that cancellation; prepare again to inspect the result. When an interrupted add leaves a locked worktree, later Prepare calls refuse it and preserve its lock reason and local evidence. A lock is not healthy reuse. Inspect it and explicitly unlock or remove it before preparing again; AMQ does not repair, reset, or unlock it.

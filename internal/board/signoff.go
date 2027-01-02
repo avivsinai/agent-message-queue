@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,7 +20,9 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 )
@@ -40,13 +41,7 @@ const (
 // the queue, current question, route, options, and one-way mark. No signed
 // byte names a credential: the browser chooses the key.
 func SignoffChallenge(item, option, bodyDigest, nonce string) []byte {
-	hash := sha256.New()
-	_, _ = hash.Write([]byte("amq-board/signoff-v1\x00"))
-	for _, field := range []string{nonce, item, option, bodyDigest} {
-		_ = binary.Write(hash, binary.BigEndian, uint32(len(field)))
-		_, _ = hash.Write([]byte(field))
-	}
-	return hash.Sum(nil)
+	return boardcontract.SignoffChallenge(item, option, bodyDigest, nonce)
 }
 
 // signoffDigestDocument is internal hashing input, never a public face.
@@ -165,9 +160,7 @@ func OneWayAnswerDigest(q AnswerRequest, inbox Inbox, rootID string) (digest str
 // signoffRootDigest binds an action to its queue, so a signature made for one
 // project is refused in another.
 func signoffRootDigest(rootID string, action []byte) string {
-	bound := binary.BigEndian.AppendUint32(nil, uint32(len(rootID)))
-	bound = append(append(bound, rootID...), action...)
-	return hex.EncodeToString(sum256(bound))
+	return boardcontract.SignoffRootDigest(rootID, action)
 }
 
 func sum256(raw []byte) []byte {
@@ -219,7 +212,7 @@ type signoffEntry struct {
 }
 
 // SignoffKeys reads the registered passkeys of one page host.
-type SignoffKeys func(host string) ([]passkey.Registered, error)
+type SignoffKeys = boardcontract.SignoffKeys
 
 type signoffState struct {
 	keys    SignoffKeys
@@ -271,15 +264,12 @@ func (l *Live) signoffKey(origin, credentialID string, logReadError bool) (passk
 // signoffHost is the relying party of a page origin: its host name without
 // the port.
 func signoffHost(origin string) string {
-	parsed, err := url.Parse(origin)
-	if err != nil {
-		return ""
-	}
-	return parsed.Hostname()
+	return boardcontract.SignoffHost(origin)
 }
 
 // signoffWire carries public action identifiers and request-only WebAuthn
-// assertion data. Assertions and signatures are never journaled or published.
+// assertion data. Verified evidence may enter a mode-0600 approval grant,
+// never the owner-action journal or a published snapshot.
 type signoffWire struct {
 	Action        string
 	ActionID      string
@@ -555,7 +545,7 @@ func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, or
 	}
 	l.signoff.entries[nonce] = signoffEntry{digest: binding.Digest, challenge: challenge, issuedAt: now}
 	// Public, non-secret WebAuthn inputs. Assertions and signatures never
-	// enter the journal, model, or challenge response.
+	// enter the owner-action journal, model, or challenge response.
 	ids := make([]string, len(keys))
 	for index, key := range keys {
 		ids[index] = key.CredentialID
@@ -663,6 +653,10 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, origi
 	q := wire.request()
 	q.SetSignoffProof(binding.Digest, key.CredentialID)
 	q.SetSignoffKey(key)
+	q.SetSignoffAssertion(launch.SavedAssertion{
+		Option: wire.Option, Challenge: base64.RawURLEncoding.EncodeToString(entry.challenge), Nonce: wire.Nonce, Origin: origin,
+		ClientData: wire.ClientData, Authenticator: wire.Authenticator, Signature: wire.Signature,
+	})
 	// The wait for the owner answer lock can outlast the signature's lifetime.
 	q.SetSignoffDeadline(entry.issuedAt.Add(signoffLifetime))
 	if approval != nil {

@@ -17,6 +17,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
@@ -91,11 +93,7 @@ func RefusedAnswer(err error) AnswerResult {
 }
 
 func validSHA256Digest(digest string) bool {
-	if len(digest) != len("sha256:")+64 || !strings.HasPrefix(digest, "sha256:") {
-		return false
-	}
-	_, err := hex.DecodeString(strings.TrimPrefix(digest, "sha256:"))
-	return err == nil && digest == strings.ToLower(digest)
+	return boardcontract.ValidSHA256Digest(digest)
 }
 
 type AnswerRequest struct {
@@ -117,6 +115,8 @@ type AnswerRequest struct {
 	boardApproval     *passkey.BoardSignoff
 
 	signoffKeyName, signoffKeyFingerprint string
+	signoffFullKeyFingerprint             string
+	signoffAssertion                      *launch.SavedAssertion
 }
 
 // SetSignoffProof attaches the consumed challenge's action and credential.
@@ -127,12 +127,46 @@ func (q *AnswerRequest) SetSignoffProof(digest, credential string) {
 // SetSignoffKey names the registered key that signed.
 func (q *AnswerRequest) SetSignoffKey(key passkey.Registered) {
 	q.signoffKeyName, q.signoffKeyFingerprint = key.Name, key.ShortFingerprint()
+	q.signoffFullKeyFingerprint, _ = passkey.Fingerprint(key.Key())
 }
 
 // SignoffKey returns the name and the short fingerprint that a record of this
 // answer keeps.
 func (q AnswerRequest) SignoffKey() (name, fingerprint string) {
 	return q.signoffKeyName, q.signoffKeyFingerprint
+}
+
+// SignoffKeyFingerprint returns the full public-key fingerprint for durable
+// approval evidence. SignoffKey keeps the short form for logs.
+func (q AnswerRequest) SignoffKeyFingerprint() string {
+	return q.signoffFullKeyFingerprint
+}
+
+// SetSignoffAssertion carries verified public WebAuthn evidence inside the
+// server request. Browser decoding and JSON marshaling cannot set or expose it.
+func (q *AnswerRequest) SetSignoffAssertion(assertion launch.SavedAssertion) {
+	q.signoffAssertion = &assertion
+}
+
+// SignoffAssertion returns a copy of the verified public WebAuthn evidence.
+func (q AnswerRequest) SignoffAssertion() (launch.SavedAssertion, bool) {
+	if q.signoffAssertion == nil {
+		return launch.SavedAssertion{}, false
+	}
+	return *q.signoffAssertion, true
+}
+
+// ResumeGrant returns durable resume evidence only for a verified team
+// approval. The caller fills the dry-run digest and creation time after Apply.
+func (q AnswerRequest) ResumeGrant(session string) (launch.ResumeGrant, bool) {
+	digest, credential := q.SignoffProof()
+	assertion, ok := q.SignoffAssertion()
+	if q.Action != ActionTeamCreate || q.Option != TeamRequestApprove && q.Option != TeamRequestCheckAgain || assertion.Option != q.Option ||
+		digest == "" || credential == "" || q.SignoffKeyFingerprint() == "" || !ok {
+		return launch.ResumeGrant{}, false
+	}
+	return launch.ResumeGrant{Session: session, ActionID: q.ActionID, SignedDigest: digest, CredentialID: credential,
+		KeyFingerprint: q.SignoffKeyFingerprint(), Assertion: assertion}, true
 }
 
 // SignoffProof returns the server-only proof bindings.
@@ -248,15 +282,7 @@ func (r *AnswerResult) MarkForbidden() {
 func validOwnerActionID(id string) bool {
 	// The first eight hex digits are the owner's creation minute. The
 	// remaining twelve are random; one id never survives journal expiry.
-	if len(id) != 23 || id[:2] != "A-" || id[10] != '-' {
-		return false
-	}
-	for i := 2; i < len(id); i++ {
-		if i != 10 && (id[i] < '0' || id[i] > '9') && (id[i] < 'a' || id[i] > 'f') {
-			return false
-		}
-	}
-	return true
+	return boardcontract.ValidOwnerActionID(id)
 }
 
 // Select resolves only projected, owner-addressed questions. A separate
