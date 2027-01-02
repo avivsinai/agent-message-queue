@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -48,22 +49,26 @@ var codexDialogHookEvents = []string{
 // codexDialogHookCommand is the command one Codex hook runs under the user's
 // $SHELL -c. Without AM_ME, the receiver can find the seat only through the
 // codex-threads identity store, so with neither the gate starts nothing. A close
-// with AM_ME also skips when the agent directory holds no marker. Exit 2
-// means something to Codex on several events, and an older amq at this path
-// would exit 2 on the unknown flag, so the shell stays as the parent and
-// ends in || true; there is no exec.
+// with AM_ME also skips when the agent directory holds no marker. A submit
+// has no marker gate and passes its host pid for the macOS submit stamp. Exit 2
+// means something to Codex on several events, so the shell stays as the parent
+// and ends in || true; there is no exec.
 func codexDialogHookCommand(bin, store, verb string) string {
 	gate := ""
 	if verb == "close" {
 		gate = `[ -n "${AM_ME-}" ] && ` + dialogguard.NoMarkerTest + ` && exit 0; `
 	}
 	gate += `[ -n "${AM_ME-}" ] || [ -d ` + hookfile.ShellQuote(store) + ` ] || exit 0; `
+	flags := ""
+	if verb == "submit" {
+		flags = `--host-pid "$PPID" `
+	}
 	return wakeDialogHookMarker + gate +
-		hookfile.GuardAbsentBinary(bin, "", "--no-update-check wake dialog --harness codex "+verb) + " || true"
+		hookfile.GuardAbsentBinary(bin, "", "--no-update-check wake dialog --harness codex "+flags+verb) + " || true"
 }
 
 // codexDialogHookBinRe reads the binary back from codexDialogHookCommand.
-var codexDialogHookBinRe = regexp.MustCompile(`(?:; |\|\| )'((?:[^']|'\\'')*)' --no-update-check wake dialog --harness codex (?:open|close) \|\| true$`)
+var codexDialogHookBinRe = regexp.MustCompile(`(?:; |\|\| )'((?:[^']|'\\'')*)' --no-update-check wake dialog --harness codex (?:--host-pid "\$PPID" )?(?:open|close|submit) \|\| true$`)
 
 const codexDialogHookLabel = "AMQ approval guard"
 
@@ -73,6 +78,8 @@ func codexDialogHooks(bin, store string) []hookfile.CommandHook {
 		verb := "close"
 		if event == "PermissionRequest" {
 			verb = "open"
+		} else if event == "UserPromptSubmit" && runtime.GOOS == "darwin" {
+			verb = "submit"
 		}
 		hook := hookfile.CommandHook{Event: event, Marker: wakeDialogHookMarker, StatusMessage: codexDialogHookLabel, Command: codexDialogHookCommand(bin, store, verb), Timeout: 5}
 		switch event {
@@ -462,8 +469,14 @@ func checkCodexDialogHook() (result doctorCheck, present bool) {
 			}
 			want := codexDialogHooks(bin, store)
 			current := want[slices.IndexFunc(want, func(h hookfile.CommandHook) bool { return h.Event == event })]
+			commandCurrent := entry.Command == current.Command
+			if event == "UserPromptSubmit" {
+				// The pre-submit close form still guards approvals. It writes no
+				// stamp, so warning would disable the guard without gaining one.
+				commandCurrent = commandCurrent || entry.Command == codexDialogHookCommand(bin, store, "close")
+			}
 			// An async open would let the prompt show before the marker.
-			if entry.Command != current.Command || entry.Matcher != current.Matcher || entry.Timeout != current.Timeout || entry.Async {
+			if !commandCurrent || entry.Matcher != current.Matcher || entry.Timeout != current.Timeout || entry.Async {
 				check.Message = fmt.Sprintf("stale form on %s (command, matcher, timeout or async); %s", event, remedy)
 				check.dialogHookNeedsInstall = true
 				return check, true

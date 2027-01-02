@@ -3204,7 +3204,7 @@ of that tool call, and a close with unreadable input keeps it. A close with empt
 stdin removes it. With --harness codex or cursor only a turn or session event
 removes it; for codex without AM_* the seat is the one amq coop exec recorded for
 the hook's session_id.
-On macOS the Claude submit hook records the submitting host and closes the dialog.
+On macOS a Claude, Codex or Cursor submit hook records the submitting host and closes the dialog.
 close-startup takes --opened-at and --kind, reads no stdin, and removes only that exact Startup marker.
 A late provider-token close exits 0 quietly; an unmatched operator close returns not found.
 

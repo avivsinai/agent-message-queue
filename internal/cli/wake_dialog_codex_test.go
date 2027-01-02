@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -181,16 +182,19 @@ func TestCodexDialogHookKeepsTheHoldWhenAnAllowedParallelCallCompletes(t *testin
 // trusted_hash was merely present, and ignored a hook disabled in /hooks;
 // Codex runs a hook only when the stored hash equals its hash of the current
 // definition and the hook is enabled, and an async open lets the prompt
-// show before the marker. The hash vectors are what Codex 0.163.0 stored
-// after "Trust all" for these exact entries.
+// show before the marker. The open/close hash vectors are what Codex 0.163.0
+// stored after "Trust all". The macOS submit vector uses the same canonical hash.
 func TestCodexDialogDoctorRequiresTheCurrentTrustHashAndEnabled(t *testing.T) {
 	vectors := map[string]string{
 		"PermissionRequest": "sha256:fe78dd4a15b3c1c35b0c628953d4e02449fc377c2408ae7251f777dbf1bcaaf9",
 		"SessionStart":      "sha256:8c709b0c37c4279f695f3322bf75d319934805e2e21f9826489c4b1afb309025",
 		"SessionEnd":        "sha256:b44de35c2436de60e88f511bbb4bec5107bcb8fb4d2f28b0a151ec70523dd9d2",
-		"UserPromptSubmit":  "sha256:c361e1751c5d6259bc2d63f8dcc33e9ba2f84258816dd70beabfa1e4b4960d7f",
+		"UserPromptSubmit":  "sha256:64f7f1ac81c7b4b48128cdbe1821773829074054b6d866a58e6260d1a0800e78",
 		"Stop":              "sha256:3c28993c804b7956ebe068dcbb7ee0bf54c242f77dc70b058a40b97b54808156",
 		"Interrupt":         "sha256:c6eba46087ac266c2635e898a09fae01113beeadc6eb5c258873acfa2e1c604c",
+	}
+	if runtime.GOOS != "darwin" {
+		vectors["UserPromptSubmit"] = "sha256:c361e1751c5d6259bc2d63f8dcc33e9ba2f84258816dd70beabfa1e4b4960d7f"
 	}
 	vecPath := filepath.Join(t.TempDir(), "hooks.json")
 	legacyHooks := codexDialogHooks("/opt/amq/bin/amq", "/home/user/.amq/codex-threads/current")
@@ -293,6 +297,27 @@ func TestCodexDialogDoctorRequiresTheCurrentTrustHashAndEnabled(t *testing.T) {
 			t.Errorf("%s: doctor = %+v, want %q", tc.name, check, tc.want)
 		}
 	}
+	t.Run("trusted legacy prompt close stays enabled", func(t *testing.T) {
+		// Review finding: warning on an existing close hook disabled the approval guard.
+		legacy := codexDialogHooks(bin, store)
+		for i := range legacy {
+			if legacy[i].Event == "UserPromptSubmit" {
+				legacy[i].Command = codexDialogHookCommand(bin, store, "close")
+			}
+		}
+		if _, err := hookfile.InstallCommandHooksAt(path, legacy); err != nil {
+			t.Fatal(err)
+		}
+		entries, err = readCodexHookEntries(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeState(current, "")
+		check, ok := checkCodexDialogHook()
+		if !ok || check.Status != "ok" || !dialogGuardEnabled("codex") {
+			t.Fatalf("trusted legacy prompt close: doctor=%+v ok=%t guard=%t", check, ok, dialogGuardEnabled("codex"))
+		}
+	})
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
