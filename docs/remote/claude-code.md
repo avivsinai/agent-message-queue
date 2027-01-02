@@ -187,6 +187,12 @@ and its default or reply time, if set. Reply in the thread of that post to
 send the agent an AMQ reply from `user`. The agent can keep working while
 the request is open.
 
+When a [followed](../owner-channels.md#follow-results-are-not-requests) item
+has a result, the channel of the agent that promised or sent it mentions the
+owner once with the result's subject; when that agent is not connected, another
+session channel of the project shows only the count. A reply to that post goes
+to the session and does not end the follow.
+
 A question with a valid `context.decision` also shows its numbered options,
 any summaries, the recommended option, and its reason. Reply with a number or
 an option label. Label matching ignores case and Unicode normalization
