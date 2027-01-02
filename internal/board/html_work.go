@@ -1,6 +1,7 @@
 package board
 
 import (
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -55,12 +56,14 @@ type workColumn struct {
 }
 
 // workBlocked is a blocked card with what it waits for. Label and Text are
-// empty when the model holds no cause. ForYou says the wait is for the
-// owner, and Answer that the Inbox holds the item to answer.
+// empty when the model holds no cause. CauseLink and CauseSuffix separate the
+// blocking card's name from its recorded stage for the Web destination.
+// ForYou says the wait is for the owner, and Answer that the Inbox holds the item to answer.
 type workBlocked struct {
 	workCard
-	Label, Text    string
-	ForYou, Answer bool
+	Label, Text, CauseHref string
+	CauseLink, CauseSuffix string
+	ForYou, Answer         bool
 }
 
 // workNoCard is an agent that works on something no task records: a request
@@ -71,6 +74,10 @@ type workNoCard struct {
 	Request, Time     string
 }
 
+// AgentHref keeps the shared agent template valid for work without a card.
+// These rows have no station identity to link.
+func (workNoCard) AgentHref() string { return "" }
+
 // workCard is one card. Time is the time in the stage, from the time the
 // card entered it; a card with an open pull request and no such time gets the
 // open age of the pull request, in words that say so, and any other card
@@ -79,11 +86,34 @@ type workNoCard struct {
 // checks or requested changes. You says the card waits for the owner, and
 // Inbox that the Inbox holds the item to answer.
 type workCard struct {
-	Headline, Ref       string
-	Agent, State, Dot   string
-	Stopped, You, Inbox bool
-	Time, Since, Review string
-	Pulls               []string
+	Headline, Ref, Anchor string
+	Agent, State, Dot     string
+	Stopped, You, Inbox   bool
+	Time, Since, Review   string
+	Pulls                 []string
+	Next                  string
+	Wait                  workWait
+	Destination           workDestination
+	AgentHref             string
+	Details               []string
+	cardID                string
+	planReason            string
+	nextKnown             bool
+	actorKnown            bool
+	questionOutcome       bool
+}
+
+// workWait is the owner-question fact already recorded by Inbox. It never
+// carries answer choices or delivery state onto the Work page.
+type workWait struct {
+	Question, Consequence, Age string
+}
+
+// workDestination is the card's one keyboard-reachable route to the recorded
+// work, pull request, or Inbox answer.
+type workDestination struct {
+	Href, Label string
+	External    bool
 }
 
 // workShippedRows is how many shipped cards the column lists; Done has all.
@@ -92,6 +122,10 @@ const workShippedRows = 4
 // buildWorkPage builds the Work page. inboxLink says the page has an Inbox
 // to link to.
 func buildWorkPage(m Model, inboxLink bool) workPage {
+	return buildWorkPageWithPlan(m, inboxLink, nil)
+}
+
+func buildWorkPageWithPlan(m Model, inboxLink bool, storedPlan *workPlan) workPage {
 	cards := m.FlowCards()
 	now := m.GeneratedAt
 	seats := map[string][]Station{}
@@ -113,12 +147,13 @@ func buildWorkPage(m Model, inboxLink bool) workPage {
 			}
 		}
 	}
-	inbox := map[string]bool{}
+	inbox := map[string]OwnerItem{}
 	if inboxLink {
 		for _, it := range m.Inbox.Items {
-			inbox[it.ID] = true
+			inbox[it.ID] = it
 		}
 	}
+	planMoves := workPlanMovesByCard(m, storedPlan)
 	var p workPage
 	// held are the sources that cards on the page come from; known are the
 	// sources of every card the board holds, also a finished one that is
@@ -166,7 +201,12 @@ func buildWorkPage(m Model, inboxLink bool) workPage {
 		out := make([]workCard, 0, len(list))
 		for _, c := range list {
 			w := newWorkCard(c, seats, now)
-			w.Inbox = w.You && inbox[c.ID]
+			question, hasQuestion := inbox[c.ID]
+			w.Inbox = w.You && hasQuestion
+			if count {
+				move, hasMove := planMoves[c.ID]
+				setWorkCardNext(&w, c, m, move, hasMove, question, hasQuestion, now)
+			}
 			if w.You && count {
 				waitYou++
 			}
@@ -235,7 +275,19 @@ func buildWorkPage(m Model, inboxLink bool) workPage {
 	p.BlockedOmit, p.BlockedCount = workOmitted(blocked.Omitted, false), len(list)+blocked.Omitted
 	for i, w := range faces(list, true) {
 		row := workBlocked{workCard: w}
-		row.Label, row.Text, row.ForYou, row.Answer = workCause(list[i], byTask, inbox, now)
+		var question OwnerItem
+		row.Label, row.Text, row.CauseHref, row.ForYou, question, row.Answer = workCause(list[i], byTask, inbox, now)
+		row.CauseLink, row.CauseSuffix = workCauseLink(row.Text, row.CauseHref != "" && row.Label == "Waits for a card:")
+		if row.CauseHref != "" && row.Label == "Waits for you:" {
+			row.Label = "Owner question:"
+		}
+		if row.Answer {
+			setWorkQuestionNext(&row.workCard, question, now)
+		} else if row.Label != "" {
+			row.Next = ""
+			row.nextKnown, row.actorKnown = true, true
+		}
+		row.Details = workCardDetails(list[i], row.workCard, row.Answer)
 		p.Blocked = append(p.Blocked, row)
 	}
 	// Work without a card is each open request that an agent holds and no
@@ -511,15 +563,255 @@ func workUnread(m Model, held map[string]bool) (note string, read bool) {
 	return note + ".", false
 }
 
+// workPlanMovesByCard joins the stored planner item ID to the current card
+// only at the same generation. A stale plan remains visible as advice, but
+// cannot name a new card's actor or destination.
+func workPlanMovesByCard(m Model, stored *workPlan) map[string]workPlanMove {
+	if stored == nil || m.Generation == 0 || stored.Generation != m.Generation {
+		return nil
+	}
+	cardByItem := map[string]string{}
+	for cardID, itemID := range planItemIDs(planCards(m)) {
+		cardByItem[itemID] = cardID
+	}
+	moves := map[string]workPlanMove{}
+	for _, move := range stored.Moves {
+		if cardID := cardByItem[move.Item]; cardID != "" {
+			moves[cardID] = move
+		}
+	}
+	return moves
+}
+
+// setWorkCardNext presents the stored plan or recorded request state. The
+// running agent or blocking cause already on a card is the actor or next fact;
+// unknowns stay in Details and the page never links back to the same list.
+func setWorkCardNext(w *workCard, c Card, m Model, move workPlanMove, hasMove bool, question OwnerItem, hasQuestion bool, now time.Time) {
+	w.Next = ""
+	w.planReason = ""
+	w.questionOutcome = false
+	w.nextKnown = c.Stage == StageBacklog || c.Stage == StageShipped
+	w.actorKnown = w.nextKnown
+	defer func() {
+		w.Next = workSentence(w.Next)
+		w.Details = workCardDetails(c, *w, hasQuestion)
+	}()
+	if w.You && hasQuestion {
+		setWorkQuestionNext(w, question, now)
+		return
+	}
+	runningBuild := hasMove && c.Stage == StageInProgress && w.State == "running" && string(move.Verb) == "build" && len(c.Owners) == 1 && clean(move.Seat) == clean(c.Owners[0].Handle)
+	if hasMove && move.Verb != "" && !runningBuild {
+		verb := clean(string(move.Verb))
+		w.nextKnown = true
+		w.planReason = clean(move.Reason)
+		if move.Seat != "" && !move.NoSeat {
+			actor := clean(move.Seat)
+			if actor == reservedHuman {
+				actor = "you"
+			}
+			w.Next = "Next: " + actor + ", " + verb
+			w.actorKnown = true
+		} else {
+			w.Next = "Next: " + verb
+		}
+	} else {
+		if c.Stage == StageReady && len(c.Owners) == 1 {
+			if owner := workBuilderName(c); owner != "" {
+				if owner == reservedHuman {
+					owner = "you"
+				}
+				w.Next = "Next: " + owner + ", start this card"
+				w.nextKnown, w.actorKnown = true, true
+			}
+		}
+		if !w.nextKnown && c.Stage == StageInProgress {
+			switch {
+			case w.Stopped && w.Agent != "":
+				w.Next = "Next: " + w.Agent + ", check the recorded agent state: " + w.State
+				w.nextKnown, w.actorKnown = true, true
+			case w.State == "running" && w.Agent != "":
+				w.nextKnown, w.actorKnown = true, true
+			}
+		}
+		if pull, _ := stagePull(c.Items); pull != nil && !w.nextKnown {
+			switch {
+			case evidenceValue(*pull, "reviewDecision") == "CHANGES_REQUESTED", ciOf(*pull) == CIRed:
+				w.nextKnown = true
+				if builder := workBuilderName(c); builder != "" {
+					w.Next = "Next: " + builder + ", rework"
+					w.actorKnown = true
+				} else {
+					w.Next = "Next: rework"
+				}
+			case evidenceValue(*pull, "reviewDecision") == "REVIEW_REQUIRED":
+				w.nextKnown = true
+				if reviewer := workRequestedReviewer(m, c); reviewer != "" {
+					w.Next = "Next: " + reviewer + ", review"
+					w.actorKnown = true
+				} else {
+					w.Next = "Next: reviewer"
+				}
+			case evidenceValue(*pull, "reviewDecision") == "APPROVED" && ciOf(*pull) == CIGreen:
+				w.Next = "Next: merge gate"
+				w.nextKnown = true
+			}
+		}
+	}
+	if w.Destination.Href == "" {
+		if pull, _ := stagePull(c.Items); pull != nil {
+			if href := forgeItemHTTPSURL(*pull); href != "" {
+				label := "Open pull request"
+				if number := pullNumber(*pull); number != "" {
+					label = "Open PR #" + number
+				}
+				w.Destination = workDestination{Href: href, Label: label, External: true}
+			}
+		}
+	}
+	if w.Destination.Href == "" && hasMove && (move.External || strings.HasPrefix(move.Href, "#inbox") || strings.HasPrefix(move.Href, "#team-list-") || strings.HasPrefix(move.Href, "#work-card-")) {
+		w.Destination = workDestination{Href: move.Href, Label: "View planned work", External: move.External}
+	}
+}
+
+func setWorkQuestionNext(w *workCard, question OwnerItem, now time.Time) {
+	w.Next = "Next: you, answer"
+	if title := cleanTitle(question.Title); title != "" {
+		w.Next += " — " + title
+		w.Wait.Question = title
+	}
+	w.Wait.Consequence = clean(question.IfLater)
+	if !question.Since.IsZero() && !question.Since.After(now) {
+		w.Wait.Age = "asked " + age(now.Sub(question.Since)) + " ago"
+	}
+	w.Destination = workDestination{Href: "#inbox", Label: "Answer in Inbox"}
+	w.nextKnown, w.actorKnown, w.questionOutcome = true, true, true
+}
+
+func workSentence(s string) string {
+	if s == "" {
+		return ""
+	}
+	if strings.HasSuffix(s, ".") || strings.HasSuffix(s, "?") || strings.HasSuffix(s, "!") {
+		return s
+	}
+	return s + "."
+}
+
+// workCardDetails keeps the complete title, every recorded ID, secondary PR
+// state, and missing inputs keyboard reachable without crowding the card.
+func workCardDetails(c Card, w workCard, hasQuestion bool) []string {
+	var details []string
+	add := func(s string) {
+		if s != "" {
+			details = append(details, s)
+		}
+	}
+	add("Full title: " + clean(c.Title))
+	if w.planReason != "" {
+		add("Stored plan reason: " + w.planReason)
+	}
+	add("Card ID: " + clean(c.ID))
+	if c.Authority != "" && c.Authority != c.ID {
+		add("Authority: " + clean(c.Authority))
+	}
+	for _, alias := range c.Aliases {
+		add("Alias: " + clean(alias))
+	}
+	seen := map[Ref]bool{}
+	for _, ref := range c.Refs {
+		if !seen[ref] {
+			seen[ref] = true
+			add("Reference: " + clean(string(ref.Kind)) + " " + clean(ref.ID))
+		}
+	}
+	for _, item := range c.Items {
+		if !seen[item.Ref] {
+			seen[item.Ref] = true
+			add("Reference: " + clean(string(item.Ref.Kind)) + " " + clean(item.Ref.ID))
+		}
+		if ForgeType(item) == ForgePullRequest {
+			state := strings.Join(forgeStateWords(item), " · ")
+			if state == "" {
+				state = "state not recorded"
+			}
+			add("PR #" + pullNumber(item) + ": " + state + ".")
+			if evidenceValue(item, "reviewDecision") == "CHANGES_REQUESTED" {
+				add("Outcome: changes requested.")
+			}
+		}
+	}
+	if !w.nextKnown {
+		add("Next move not recorded. Missing inputs: a same-generation stored plan move or recorded request state with a supported action.")
+	}
+	if !w.actorKnown {
+		add("Responsible actor not recorded.")
+	}
+	if w.questionOutcome {
+		add("Question outcome: waits for your answer.")
+	} else if w.You {
+		if hasQuestion {
+			add("Question outcome: waits for your answer.")
+		} else {
+			add("Owner request outcome not recorded.")
+		}
+	}
+	return details
+}
+
+func workBuilderName(c Card) string {
+	for _, owner := range c.Owners {
+		switch owner.Kind {
+		case OwnerAgent, OwnerContributor, OwnerHuman, OwnerUnmapped:
+			name := clean(owner.Handle)
+			if owner.Kind != OwnerAgent && clean(owner.Display) != "" {
+				name = clean(owner.Display)
+			}
+			if name != "" {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+// workRequestedReviewer reuses the planner's exact card/request match. It is
+// only a fallback when no same-generation stored move names the reviewer.
+func workRequestedReviewer(m Model, c Card) string {
+	for _, requests := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
+		for _, request := range requests {
+			if !request.Open || request.Message.Kind != format.KindReviewRequest {
+				continue
+			}
+			prRef, _ := parseHandoffPullRequestRef(request.Message.Context)
+			ask := openWorkAsk{taskRef: taskRefFromContext(request.Message.Context)}
+			if !planAskMatchesCard(ask, c, prRef) {
+				continue
+			}
+			var names []string
+			for _, recipient := range request.Recipients {
+				if name := clean(recipient.Handle); name != "" && !slices.Contains(names, name) {
+					names = append(names, name)
+				}
+			}
+			if len(names) > 0 {
+				return strings.Join(names, ", ")
+			}
+		}
+	}
+	return ""
+}
+
 // workCause says what a blocked card waits for, from the facts the model
 // holds: the owner, a card that blocks it, or an agent. A card with none of
 // these facts gets no words. The card that blocks it is the first open
 // blocker the tracker names that the model holds a card for, with its stage
 // and, when a source records it, its time in that stage; a blocker with no
 // card is named by its reference. inbox holds the items the Inbox shows.
-func workCause(c Card, byTask map[string]Card, inbox map[string]bool, now time.Time) (label, text string, forYou, answer bool) {
+func workCause(c Card, byTask map[string]Card, inbox map[string]OwnerItem, now time.Time) (label, text, href string, forYou bool, question OwnerItem, answer bool) {
 	if slices.Contains(c.Flags, FlagNeedsYou) {
-		return "Waits for you.", "", true, inbox[c.ID]
+		question, answer = inbox[c.ID]
+		return "Waits for you.", "", "", true, question, answer
 	}
 	var ids []string
 	for _, it := range c.Items {
@@ -546,7 +838,11 @@ func workCause(c Card, byTask map[string]Card, inbox map[string]bool, now time.T
 			text = clean(id)
 		}
 		if slices.Contains(b.Flags, FlagNeedsYou) {
-			return "Waits for you:", text + more + ".", true, inbox[b.ID]
+			question, answer = inbox[b.ID]
+			if b.ID != "" && workPlanStageAnchor(b.Stage) != "" {
+				href = "#" + workCardAnchor(b.ID)
+			}
+			return "Waits for you:", text + more + ".", href, true, question, answer
 		}
 		// A card that is on no list, such as an epic with children, has
 		// no stage to print.
@@ -556,10 +852,13 @@ func workCause(c Card, byTask map[string]Card, inbox map[string]bool, now time.T
 				text += " for " + age(now.Sub(b.StageEntered))
 			}
 		}
-		return "Waits for a card:", text + more + ".", false, false
+		if b.ID != "" && workPlanStageAnchor(b.Stage) != "" {
+			href = "#" + workCardAnchor(b.ID)
+		}
+		return "Waits for a card:", text + more + ".", href, false, OwnerItem{}, false
 	}
 	if len(ids) > 0 {
-		return "Waits for a card:", clean(strings.Join(ids, ", ")) + ".", false, false
+		return "Waits for a card:", clean(strings.Join(ids, ", ")) + ".", "", false, OwnerItem{}, false
 	}
 	var names []string
 	for _, w := range c.WaitsOn {
@@ -568,9 +867,9 @@ func workCause(c Card, byTask map[string]Card, inbox map[string]bool, now time.T
 		}
 	}
 	if len(names) > 0 {
-		return "Waits for an agent:", strings.Join(names, ", ") + ".", false, false
+		return "Waits for an agent:", strings.Join(names, ", ") + ".", "", false, OwnerItem{}, false
 	}
-	return "", "", false, false
+	return "", "", "", false, OwnerItem{}, false
 }
 
 func workStageWords(s Stage) string {
@@ -578,6 +877,19 @@ func workStageWords(s Stage) string {
 		return "in the backlog"
 	}
 	return strings.ToLower(s.Title())
+}
+
+func workCauseLink(text string, staged bool) (name, suffix string) {
+	if !staged {
+		return text, ""
+	}
+	for _, stage := range []Stage{StageReady, StageInProgress, StageInReview, StageShipped, StageBlocked, StageBacklog} {
+		marker := ", " + workStageWords(stage)
+		if i := strings.LastIndex(text, marker); i >= 0 {
+			return text[:i], text[i:]
+		}
+	}
+	return text, ""
 }
 
 // workRequest is the row of a request that no task records: who holds it,
@@ -605,7 +917,10 @@ func workRequest(owner Owner, seats map[string][]Station, kind, subject, asker s
 
 func newWorkCard(c Card, seats map[string][]Station, now time.Time) workCard {
 	headline, title := cardHeadline(c)
-	w := workCard{Headline: headline}
+	w := workCard{Headline: headline, cardID: c.ID}
+	if c.ID != "" {
+		w.Anchor = workCardAnchor(c.ID)
+	}
 	w.You = c.Stage != StageShipped && slices.Contains(c.Flags, FlagNeedsYou)
 	id := ""
 	for _, it := range c.Items {
@@ -655,6 +970,7 @@ func newWorkCard(c Card, seats map[string][]Station, now time.Time) workCard {
 	}
 	if len(c.Owners) > 0 {
 		w.Agent, w.State, w.Dot, w.Stopped = workAgent(c.Owners[0], seats[c.Owners[0].Handle])
+		w.AgentHref = workAgentHref(c.Owners[0], seats[c.Owners[0].Handle])
 	}
 	// StageSince is not printed: for a task that is not started it is the
 	// last edit, so a note on the task would read as a new time in the stage.
@@ -708,6 +1024,22 @@ func workAgent(o Owner, seats []Station) (name, state, dot string, stopped bool)
 	default:
 		return name, teamStationWord(st), chip, false
 	}
+}
+
+func workCardAnchor(id string) string {
+	return "work-card-" + url.PathEscape(id)
+}
+
+func workAgentHref(owner Owner, seats []Station) string {
+	if owner.Kind != OwnerAgent {
+		return ""
+	}
+	for _, seat := range seats {
+		if seat.Session == owner.Session || owner.Session == "" && len(seats) == 1 {
+			return "#team-list-" + strings.TrimPrefix(stationPlateID(seat.Session, seat.Handle), "station-")
+		}
+	}
+	return ""
 }
 
 // workAgo is an age in the one form the page uses: "39 s ago", "3 min ago",

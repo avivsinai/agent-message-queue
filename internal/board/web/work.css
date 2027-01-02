@@ -18,11 +18,30 @@
 .work-card { position: relative; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
 .work-card h3, .work-ship h3, .work-brow h3 { margin: 0; color: var(--ink); font: 500 15px/1.45 var(--ui); overflow-wrap: anywhere; }
 .work-card p, .work-ship p, .work-brow p, .work-nrow p, .work-foot, .work-note { margin: 0; color: var(--muted); font-size: 13px; }
-.work-ref { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.work-ref { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.work-card-reference { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; min-width: 0; }
+.work-card-who-row { display: flex; align-items: center; gap: 12px; min-width: 0; margin-top: 4px; }
+.work-card-who-row .work-who { flex: 1; min-width: 0; margin-top: 0; }
+.work-card-who-row .work-card-details { flex: none; margin-left: auto; }
+.view-work .work-card-details { font-size: 12px; }
+.view-work .work-card-details summary { font-size: inherit; color: var(--muted); }
 .view-work .work-who { display: flex; margin-top: 4px; }
 .work-who b { color: var(--ink); font-weight: 600; }
 .work-card .work-review { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--row-line); }
 .work-card .work-review p { color: var(--body); }
+.work-card, .work-brow > div { min-width: 0; }
+.view-work .work-next { margin-top: 6px; color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
+.view-work .work-wait-consequence { color: var(--wait-ink); overflow-wrap: anywhere; }
+.view-work .work-wait-age { color: var(--muted); }
+.work-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; min-width: 0; margin-top: 4px; }
+.view-work .work-card-meta .work-next { margin-top: 0; }
+.view-work .work-card-destination { margin-top: 0; }
+.work-card-action { display: inline-flex; align-items: center; min-height: 24px; color: var(--accent); font-size: 12px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.view-work .work-card-details { min-width: 0; margin-top: 0; font-size: 12px; }
+.view-work .work-card-details[open] { flex-basis: 100%; }
+.view-work .work-card-details summary { display: inline-flex; align-items: center; min-height: 24px; padding: 0; cursor: pointer; }
+.view-work .work-card-details p { margin-top: 4px; overflow-wrap: anywhere; }
+.work-agent-link, .work-cause a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 /* The wait ink marks a card that waits for the owner and a source the board did not read in full. */
 .work-card .work-you { color: var(--wait-ink); font-weight: 600; }
 .work-unread { margin: 12px 0 0; color: var(--wait-ink); }
@@ -88,4 +107,12 @@ a.work-plan-item:hover { text-decoration-color: var(--ink); }
   .work-plan-move { grid-template-columns: minmax(0, 1fr) auto; gap: 1px 10px; padding: 6px 10px; }
   .work-plan-item, .work-plan-reason { grid-column: 1 / -1; white-space: normal; overflow-wrap: anywhere; }
   .work-cols { margin-top: 20px; }
+}
+@media (max-width: 480px) {
+  .work-card, .work-brow { padding: 8px 12px; }
+  .work-stack { gap: 4px; }
+  .view-work .work-who, .work-card-who-row { margin-top: 0; }
+  .work-card .work-review { margin-top: 4px; padding-top: 4px; }
+  .work-card-meta { margin-top: 2px; }
+  .work-card-action, .view-work .work-card-details summary { min-height: 44px; }
 }

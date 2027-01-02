@@ -155,12 +155,12 @@ func TestWorkPlanRendersStoredPlanStaleAndMissing(t *testing.T) {
 	if !strings.Contains(textStr, "Not known:") {
 		t.Errorf("fresh text missing Not known section:\n%s", textStr)
 	}
-	// Item names link to their PR or stage column on the HTML page, with full-text tooltips.
+	// Plan items link to a real PR or card. Stage-only matches stay plain text.
 	if !strings.Contains(htmlStr, `href="https://github.com/acme/app/pull/3171" title="#3171 empty board"`) {
 		t.Errorf("fresh HTML missing PR link or tooltip for #3171")
 	}
-	if !strings.Contains(htmlStr, `href="#work-ready" title="nz4u task size"`) {
-		t.Errorf("fresh HTML missing card stage link or tooltip for nz4u")
+	if !strings.Contains(htmlStr, `<span class="work-plan-item" title="nz4u task size">nz4u task size</span>`) || strings.Contains(htmlStr, `href="#work-ready" title="nz4u task size"`) {
+		t.Errorf("fresh HTML should keep the stage-only plan item plain with its tooltip")
 	}
 	// Order text and reviewer/open-build tie-breakers must not repeat on every row.
 	for _, unwanted := range []string{"first by priority and the time it still needs", "this seat sends back", "open builds 0"} {
