@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/ownerask"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 )
 
@@ -49,8 +50,11 @@ type pageInbox struct {
 	// row for each subject of each agent. MessageCount is every unread
 	// message, the ones with no row too. MessagesRead is the one command,
 	// copied and never shown, that reads them in a terminal.
-	Messages     []pageMessageGroup
-	MessageCount int
+	Messages        []pageMessageGroup
+	MessageCount    int
+	Follows         []pageOwnerFollow
+	FollowReadError string
+	WriteToken      string
 	// Dismissed are the messages that the owner dismissed, in the same rows.
 	// DismissedCount is all of them and DismissedMore the ones not shown.
 	Dismissed      []pageMessageGroup
@@ -550,6 +554,38 @@ func ownerItemFilterKind(it OwnerItem) string {
 // page. Card and chip clean the same way, so they still match.
 func inboxTeamKey(session string) string { return clean(session) }
 
+type pageOwnerFollow struct {
+	ID, Writer, Agent, Session, Kind, Subject, State, StateLabel, Reason string
+	Since, RequestBody, ResultID, ResultBody, ResultFrom, ResultAt       string
+	BylineAgent, BylineVerb                                              string
+	CanGotIt                                                             bool
+}
+
+func ownerFollowsHTMLPage(follows []OwnerFollow, now time.Time) []pageOwnerFollow {
+	rows := make([]pageOwnerFollow, 0, len(follows))
+	for _, follow := range follows {
+		row := pageOwnerFollow{
+			ID: follow.ID, Writer: clean(follow.Writer), Session: clean(follow.Session),
+			Kind: follow.Kind, Subject: cleanTitle(follow.Subject), State: follow.State,
+			Reason: clean(follow.Reason), Since: age(now.Sub(follow.Since)) + " ago",
+			RequestBody: teamMaskText(picture.RedactBody(follow.RequestBody)), ResultID: follow.ResultID,
+			ResultBody: teamMaskText(picture.RedactBody(follow.ResultBody)), ResultFrom: clean(follow.ResultFrom),
+			CanGotIt:    follow.State == "result" && follow.ResultID != "",
+			StateLabel:  map[string]string{"result": "Done", "following": "In progress", "cannot_tell": "Cannot tell"}[follow.State],
+			BylineAgent: clean(follow.Writer), BylineVerb: "promised",
+		}
+		if follow.Kind == "request" {
+			row.BylineAgent = clean(follow.Agent)
+			row.BylineVerb = "asked"
+		}
+		if !follow.ResultAt.IsZero() {
+			row.ResultAt = age(now.Sub(follow.ResultAt)) + " ago"
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
 func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) pageInbox {
 	now := m.GeneratedAt
 	inbox := m.Inbox
@@ -563,6 +599,9 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 		inbox.Older = &older
 	}
 	p := buildInboxPage(inbox, now)
+	p.Follows = ownerFollowsHTMLPage(m.Inbox.Follows, now)
+	p.FollowReadError = m.Inbox.FollowReadError
+	p.WriteToken = writeToken
 	prepareInboxTemplateItems(&p, writeToken)
 	p.HasTeams = available["teams"]
 	// All counts the items. A plain message is on the Messages tab.

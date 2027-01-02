@@ -122,7 +122,7 @@ func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
 	if c.SessionErr == nil {
 		// Independent reads share the deadline, not each other's failures.
 		c.start(func() {
-			argv := []string{"amq", "thread", "open", "--all-sessions", "--json"}
+			argv := []string{"amq", "thread", "open", "--all-sessions", "--include-base", "--json"}
 			if a.MaxAge != "" {
 				argv = append(argv, "--max-age", a.MaxAge)
 			}
@@ -417,11 +417,12 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	if c.ThreadErr != nil {
 		fail("%s", board.PublicCommandDetail("thread open failed", c.ThreadErr))
 		res.ReadFailed = true
-	} else if items, cov, version, err := parseThreadOpen(c.ThreadOpen); err != nil {
+	} else if parsed, err := parseThreadOpen(c.ThreadOpen); err != nil {
 		fail("thread open output not accepted")
 		res.ReadFailed = true
 	} else {
-		res.Items, res.Coverage, res.Version = items, cov, version
+		res.Items, res.Coverage, res.Version = parsed.Items, parsed.Coverage, parsed.Version
+		res.Follows, res.FollowsRead, res.FollowReadErrors = parsed.Follows, parsed.FollowRead, parsed.FollowReadErrors
 	}
 	if c.InstructionErr != nil {
 		log.Printf("amq-board: %s", board.PublicCommandDetail("instruction list failed", c.InstructionErr))
@@ -1015,7 +1016,23 @@ type recipe struct {
 
 type threadOpenDoc struct {
 	threadOpenRows
-	Coverage threadOpenCoverage `json:"coverage"`
+	Coverage         threadOpenCoverage `json:"coverage"`
+	Follows          []thread.Follow    `json:"follows"`
+	FollowRead       bool               `json:"follow_read"`
+	FollowReadErrors []struct {
+		Session string `json:"session"`
+		Agent   string `json:"agent"`
+		Reason  string `json:"reason"`
+	} `json:"follow_read_errors"`
+}
+
+type threadOpenFacts struct {
+	Items            []board.Item
+	Coverage         board.Coverage
+	Version          string
+	Follows          []board.OwnerFollow
+	FollowRead       bool
+	FollowReadErrors []board.FollowReadError
 }
 
 type threadOpenRows struct {
@@ -1063,13 +1080,13 @@ type threadOpenCoverage struct {
 	} `json:"truncated_by_limit"`
 }
 
-func parseThreadOpen(data []byte) ([]board.Item, board.Coverage, string, error) {
+func parseThreadOpen(data []byte) (threadOpenFacts, error) {
 	var doc threadOpenDoc
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return nil, board.Coverage{}, "", err
+		return threadOpenFacts{}, err
 	}
 	if doc.Schema != ThreadOpenSchema {
-		return nil, board.Coverage{}, "", fmt.Errorf("schema %q, want %q", doc.Schema, ThreadOpenSchema)
+		return threadOpenFacts{}, fmt.Errorf("schema %q, want %q", doc.Schema, ThreadOpenSchema)
 	}
 	var cov board.Coverage
 	var gaps []string
@@ -1180,7 +1197,71 @@ func parseThreadOpen(data []byte) ([]board.Item, board.Coverage, string, error) 
 		gaps = append(gaps, fmt.Sprintf("%d obligations with an invalid key or handle", rejected))
 	}
 	cov.Detail = strings.Join(gaps, "; ")
-	return items, cov, doc.Schema, nil
+	facts := threadOpenFacts{Items: items, Coverage: cov, Version: doc.Schema, FollowRead: doc.FollowRead}
+	for _, follow := range doc.Follows {
+		if follow.State == thread.FollowEnded {
+			continue
+		}
+		kind := "subject"
+		if follow.Target != "" {
+			kind = "request"
+		}
+		created, _ := time.Parse(time.RFC3339Nano, follow.Record.Created)
+		projected := board.OwnerFollow{
+			ID: follow.Record.ID, Writer: follow.Record.From, Session: follow.Session,
+			Kind: kind, Subject: follow.Title(), State: string(follow.State),
+			Reason: follow.Reason, Since: created, RequestBody: follow.RequestBody, Agent: follow.RequestAgent,
+			Target: follow.Target, Thread: follow.Record.Thread,
+		}
+		if follow.Request != nil {
+			if follow.Request.Body != "" {
+				projected.RequestBody = follow.Request.Body
+			} else if object, _ := follow.Record.Context["follow"].(map[string]any); object["target"] != follow.Target {
+				// The snapshot belongs to the original request, not a replacement.
+				projected.RequestBody = ""
+			}
+			if len(follow.Request.To) != 0 {
+				projected.Agent = follow.Request.To[0]
+			}
+		}
+		if follow.Result != nil {
+			projected.ResultID = follow.Result.ID
+			projected.ResultBody = follow.Result.Body
+			projected.ResultFrom = follow.Result.From
+			projected.ResultAt, _ = time.Parse(time.RFC3339Nano, follow.Result.Created)
+		}
+		facts.Follows = append(facts.Follows, projected)
+	}
+	sort.SliceStable(facts.Follows, func(i, j int) bool {
+		a, b := facts.Follows[i], facts.Follows[j]
+		rank := func(state string) int {
+			switch state {
+			case "result":
+				return 0
+			case "cannot_tell":
+				return 1
+			default:
+				return 2
+			}
+		}
+		if rank(a.State) != rank(b.State) {
+			return rank(a.State) < rank(b.State)
+		}
+		if a.State == "result" {
+			if !a.ResultAt.Equal(b.ResultAt) {
+				return a.ResultAt.After(b.ResultAt)
+			}
+			return a.ID < b.ID
+		}
+		if !a.Since.Equal(b.Since) {
+			return a.Since.Before(b.Since)
+		}
+		return a.ID < b.ID
+	})
+	for _, gap := range doc.FollowReadErrors {
+		facts.FollowReadErrors = append(facts.FollowReadErrors, board.FollowReadError{Session: gap.Session, Agent: gap.Agent, Reason: gap.Reason})
+	}
+	return facts, nil
 }
 
 // sessionKey names a base root "." as obligation keys do.

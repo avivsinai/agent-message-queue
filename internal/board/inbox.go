@@ -262,15 +262,46 @@ type OlderAgent struct {
 	State       OlderSeatState `json:"state"`
 }
 
+// OwnerFollow is one durable tell-me-when-done record and its proved result.
+// Session is the writer session; empty names the base root. It is server-side
+// routing evidence, never a root supplied by the browser.
+type OwnerFollow struct {
+	ID          string    `json:"id"`
+	Writer      string    `json:"writer"`
+	Agent       string    `json:"agent,omitempty"`
+	Session     string    `json:"session,omitempty"`
+	Kind        string    `json:"kind"`
+	Subject     string    `json:"subject"`
+	State       string    `json:"state"`
+	Reason      string    `json:"reason,omitempty"`
+	Since       time.Time `json:"since"`
+	RequestBody string    `json:"request_body,omitempty"`
+	Target      string    `json:"target,omitempty"`
+	Thread      string    `json:"thread"`
+	ResultID    string    `json:"result_id,omitempty"`
+	ResultBody  string    `json:"result_body,omitempty"`
+	ResultFrom  string    `json:"result_from,omitempty"`
+	ResultAt    time.Time `json:"result_at,omitzero"`
+}
+
+// FollowReadError names a follow-coverage gap without a mailbox path.
+type FollowReadError struct {
+	Session string `json:"session,omitempty"`
+	Agent   string `json:"agent,omitempty"`
+	Reason  string `json:"reason"`
+}
+
 // Inbox is the owner's queue: items, blocking first, then oldest first; the
 // decisions recorded without the owner inside the decided window, newest
 // first; a closed group of recently answered questions with their receipt
 // evidence; decisions taken without the owner; then mail lines, split at the
 // obligation age into per-session rows and one folded line for older mail.
 type Inbox struct {
-	Items    []OwnerItem     `json:"items"`
-	Answered []AnsweredItem  `json:"answered,omitempty"`
-	Decided  []DecidedRecord `json:"decided,omitempty"`
+	Items           []OwnerItem     `json:"items"`
+	Follows         []OwnerFollow   `json:"follows,omitempty"`
+	FollowReadError string          `json:"follow_read_error,omitempty"`
+	Answered        []AnsweredItem  `json:"answered,omitempty"`
+	Decided         []DecidedRecord `json:"decided,omitempty"`
 	// DecidedWindow is the window the list was built with, so a face can
 	// label it without reading the configuration.
 	DecidedWindow time.Duration `json:"-"`
@@ -487,6 +518,25 @@ func ownerQuestionThread(s Snapshot, keys []string, root, session string) ([]Own
 
 func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, sessionPaths map[string]string, peers map[string]bool, cfg Config, now time.Time, decidedWindow time.Duration, identities projectIdentityCache) {
 	inbox := Inbox{Items: []OwnerItem{}}
+	if m.followsKnown {
+		inbox.Follows = slices.Clone(m.ownerFollows)
+		if !m.followsRead {
+			var reasons []string
+			for _, gap := range m.followReadErrors {
+				where := strings.TrimSpace(strings.TrimSpace(gap.Session+" "+gap.Agent) + " " + gap.Reason)
+				if where != "" && !slices.Contains(reasons, where) {
+					reasons = append(reasons, where)
+				}
+			}
+			if len(reasons) == 0 {
+				reasons = append(reasons, "The follow read failed")
+			}
+			inbox.FollowReadError = strings.Join(reasons, "; ") + "."
+			if len(inbox.Follows) > 0 {
+				inbox.FollowReadError += " Showing last known rows."
+			}
+		}
+	}
 	sessionRoot := func(session string) string {
 		root := sessionPaths[session]
 		if root == "" && filepath.IsAbs(m.BaseRoot) {
@@ -695,6 +745,12 @@ func ownerMessages(s Snapshot, model *Model, inbox Inbox) (open, dismissed []Own
 	for _, it := range cards {
 		carded[publicMessageKey(it.ID, s.labelKey)] = true
 	}
+	for _, follow := range inbox.Follows {
+		carded[publicMessageKey(follow.ID, s.labelKey)] = true
+		if follow.ResultID != "" {
+			carded[publicMessageKey(follow.ResultID, s.labelKey)] = true
+		}
+	}
 	unread := map[string]int{}
 	for _, g := range model.Gates {
 		unread[g.Session] += g.OpenCount
@@ -728,7 +784,7 @@ func ownerMessages(s Snapshot, model *Model, inbox Inbox) (open, dismissed []Own
 		})
 		for _, d := range messages[:min(len(messages), unread[session])] {
 			m := d.message
-			if dialogNoticeEnded(m, model.Roster, model.Usage) {
+			if dialogNoticeEnded(m, model.Roster, model.Usage) || carded[publicMessageKey(m.Key, s.labelKey)] {
 				continue
 			}
 			if slices.Contains(thread.OpenerKinds, m.Kind) || m.Kind == format.KindDecision || m.From == reservedHuman {

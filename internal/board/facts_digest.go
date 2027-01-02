@@ -479,7 +479,7 @@ func usageRowsFacts(rows []Usage) []Usage {
 // uses. Any change to the fact or projection leases bumps it: an older
 // generation cannot enter a new no-change algorithm with bytes it never
 // compared.
-const FactsDigestVersion = "v6"
+const FactsDigestVersion = "v7"
 
 // SameFacts reports whether a just-acquired result equals the published
 // one. Older markers stay on the always-commit compatibility branch until

@@ -111,15 +111,15 @@ func (f fakeRunner) beadsBackend() string {
 
 func outputs(threadOpen string) map[string]string {
 	return map[string]string{
-		"amq env --json":                                      "env.json",
-		"amq session list --json":                             "session-list.json",
-		"amq who --json":                                      "who.json",
-		"amq doctor --facts --all-sessions --json":            "doctor-facts.json",
-		"amq launch close --session s1 --dry-run --json":      "launch-close-s1.json",
-		"amq launch close --session s2 --dry-run --json":      "launch-close-s2.json",
-		"amq thread open --all-sessions --json":               threadOpen,
-		"bd --readonly --sandbox info --json":                 "bd-info.json",
-		"bd --readonly --sandbox list --json --all --limit 0": "bd-list.json",
+		"amq env --json":                                       "env.json",
+		"amq session list --json":                              "session-list.json",
+		"amq who --json":                                       "who.json",
+		"amq doctor --facts --all-sessions --json":             "doctor-facts.json",
+		"amq launch close --session s1 --dry-run --json":       "launch-close-s1.json",
+		"amq launch close --session s2 --dry-run --json":       "launch-close-s2.json",
+		"amq thread open --all-sessions --include-base --json": threadOpen,
+		"bd --readonly --sandbox info --json":                  "bd-info.json",
+		"bd --readonly --sandbox list --json --all --limit 0":  "bd-list.json",
 	}
 }
 
@@ -570,7 +570,7 @@ func TestBoardSourceDefects(t *testing.T) {
 		{
 			// P2 3: a thread named "$USER" was rendered for shell expansion.
 			name: "source value equal to the user placeholder is quoted",
-			edit: map[string]func(string) string{"amq thread open --all-sessions --json": replace(
+			edit: map[string]func(string) string{"amq thread open --all-sessions --include-base --json": replace(
 				`"thread": "p2p/alpha__user"`, `"thread": "\"$USER\""`)},
 			check: func(t *testing.T, m board.Model) {
 				cards := cardsByRef(m)
@@ -585,7 +585,7 @@ func TestBoardSourceDefects(t *testing.T) {
 		{
 			// A partial read names the obligations it rejected (audit 2026-11-10).
 			name: "rejected obligation is named in the coverage detail",
-			edit: map[string]func(string) string{"amq thread open --all-sessions --json": replace(
+			edit: map[string]func(string) string{"amq thread open --all-sessions --include-base --json": replace(
 				`"key": "s1/2026-10-22T10-30-00.000Z_pid104_a1b2c3d4/beta"`, `"key": ""`)},
 			check: func(t *testing.T, m board.Model) {
 				if s := source_(m, "amq"); !s.Partial || s.ReadFailed || !strings.Contains(s.Coverage.Detail, "1 obligations with an invalid key or handle") {
@@ -606,7 +606,7 @@ func TestBoardSourceDefects(t *testing.T) {
 		{
 			// A failed provider read is a degradation, not a healthy partial.
 			name: "a mailbox obligation read that did not happen is not healthy partial",
-			fail: map[string]error{"amq thread open --all-sessions --json": errors.New("read failed")},
+			fail: map[string]error{"amq thread open --all-sessions --include-base --json": errors.New("read failed")},
 			check: func(t *testing.T, m board.Model) {
 				if s := source_(m, "amq"); !s.ReadFailed {
 					t.Errorf("amq source readFailed=%v status=%s", s.ReadFailed, s.Status)

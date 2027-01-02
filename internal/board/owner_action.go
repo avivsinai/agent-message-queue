@@ -197,6 +197,8 @@ func ownerActionFingerprint(q AnswerRequest) (string, error) {
 		return coderRemovalFingerprint(q), nil
 	case ActionSendHandle:
 		return ownerSendFingerprint(q), nil
+	case ActionOwnerFollowEnd:
+		return ownerFollowEndFingerprint(q), nil
 	case ActionTeamCreate:
 		return teamCreateFingerprint(q)
 	case ActionCloseSession, ActionResumeSession:
@@ -252,7 +254,7 @@ func (s Store) ReserveOwnerAction(q AnswerRequest, state string) (OwnerActionRec
 	if strings.TrimSpace(state) == "" {
 		return OwnerActionRecord{}, false, errors.New("owner action initial state is blank")
 	}
-	if state == OwnerSendSent && q.Action != ActionSendHandle && q.Action != ActionChangeModel && q.Action != ActionRemoveCoder {
+	if state == OwnerSendSent && q.Action != ActionSendHandle && q.Action != ActionOwnerFollowEnd && q.Action != ActionChangeModel && q.Action != ActionRemoveCoder {
 		return OwnerActionRecord{}, false, errors.New("owner action state sent is reserved for send.handle")
 	}
 	record, found, err := s.LookupOwnerAction(q)
@@ -428,7 +430,7 @@ func (s Store) CommitOwnerAction(q AnswerRequest, from, to string, result Answer
 	if strings.TrimSpace(from) == "" || strings.TrimSpace(to) == "" || len(payload) > 0 && !json.Valid(payload) {
 		return errors.New("owner action transition or payload is invalid")
 	}
-	if to == OwnerSendSent && q.Action != ActionSendHandle && q.Action != ActionChangeModel && q.Action != ActionRemoveCoder {
+	if to == OwnerSendSent && q.Action != ActionSendHandle && q.Action != ActionOwnerFollowEnd && q.Action != ActionChangeModel && q.Action != ActionRemoveCoder {
 		return errors.New("owner action state sent is reserved for send.handle")
 	}
 	record, found, err := s.readOwnerAction(q.ActionID)

@@ -116,6 +116,20 @@ func TestAcquisitionPublishesAChangedAnswerReceipt(t *testing.T) {
 
 func inputAcquisition(input Input) Acquisition { return Acquisition{Input: input} }
 
+func TestAcquisitionPublishesChangedOwnerFollows(t *testing.T) {
+	base := Acquisition{Input: Input{Results: []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, FollowsRead: true}}}}}
+	digest := FactsDigestVersion + ":" + DigestFacts(base)
+	changed := []Acquisition{
+		{Input: Input{Results: []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, FollowsRead: true, Follows: []OwnerFollow{{ID: "follow-1", State: "following"}}}}}}},
+		{Input: Input{Results: []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, FollowsRead: false, FollowReadErrors: []FollowReadError{{Reason: "unreadable writer sent"}}}}}}},
+	}
+	for _, next := range changed {
+		if SameFacts(Snapshot{FactsDigest: digest}, next) {
+			t.Fatalf("changed follow facts stayed on the quiet path: %+v", next.Input.Results[0].Result)
+		}
+	}
+}
+
 // Peer review 2026-11-29: reached and credit events are evidence, not the
 // periodic app-server acquisition clock that the digest leaves out.
 func TestEventLimitAsOfIsEvidence(t *testing.T) {

@@ -42,8 +42,12 @@ func TestOwnerFollowCommandResultAndEnd(t *testing.T) {
 	if second["record"].(map[string]any)["id"] != followID {
 		t.Fatalf("second follow wrote or named another record: %+v", second)
 	}
-	answer := runSendJSONForTest(t, "--root", base, "--me", "user", "--to", "builder", "--kind", "answer", "--refs", requestID, "--body", "Keep it", "--json")
 	rows := runOwnerFollowListJSON(t, base, "builder")
+	if len(rows) != 1 || rows[0].RequestSubject != "Deploy?" || strings.TrimSpace(rows[0].RequestBody) != "Choose" || rows[0].RequestAgent != "user" {
+		t.Fatalf("request snapshot = %+v", rows)
+	}
+	answer := runSendJSONForTest(t, "--root", base, "--me", "user", "--to", "builder", "--kind", "answer", "--refs", requestID, "--body", "Keep it", "--json")
+	rows = runOwnerFollowListJSON(t, base, "builder")
 	if len(rows) != 1 || rows[0].State != thread.FollowResult || rows[0].Result == nil || rows[0].Result.ID != answer["id"] {
 		t.Fatalf("follows = %+v", rows)
 	}
@@ -59,6 +63,34 @@ func TestOwnerFollowCommandResultAndEnd(t *testing.T) {
 	runOwnerFollowJSON(t, "unfollow", "--root", base, "--me", "user", "--json", followID)
 	if after := cleanupMessageCount(base); after != before {
 		t.Fatalf("repeat Got it wrote a record: before %d, after %d", before, after)
+	}
+}
+
+func TestThreadOpenProjectsFollowsFromItsOwnerScan(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	base := filepath.Join(t.TempDir(), "mail")
+	configureSendTestRoot(t, base)
+	ensureSendSessionAgent(t, base, "builder")
+	ensureSendSessionAgent(t, base, "user")
+	created := runOwnerFollowJSON(t, "follow", "--root", base, "--me", "builder", "--subject", "Ship the thread-open read", "--json")
+	followID := created["id"].(string)
+	answer := runSendJSONForTest(t, "--root", base, "--me", "builder", "--to", "user", "--kind", "answer", "--labels", "done", "--thread", created["thread"].(string), "--refs", followID, "--body", "Read complete", "--json")
+	text, _, err := captureEnvOutput(t, func() error {
+		return runThreadOpen([]string{"--root", base, "--all-sessions", "--include-base", "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result threadOpenResult
+	if err := json.Unmarshal([]byte(text), &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.FollowRead || len(result.Follows) != 1 || result.Follows[0].Record.ID != followID {
+		t.Fatalf("thread open follow read = %t, follows %+v; output %s", result.FollowRead, result.Follows, text)
+	}
+	row := result.Follows[0]
+	if row.State != thread.FollowResult || row.Result == nil || row.Result.ID != answer["id"] || strings.TrimSpace(row.Result.Body) != "Read complete" {
+		t.Fatalf("thread open result = %+v", row)
 	}
 }
 

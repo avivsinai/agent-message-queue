@@ -130,6 +130,10 @@ type Model struct {
 
 	baseRootInput     string
 	externalMailboxes launch.ExternalMailboxes
+	followsKnown      bool
+	followsRead       bool
+	ownerFollows      []OwnerFollow
+	followReadErrors  []FollowReadError
 
 	// Known contains resolved bead statuses so stopped-seat notices can
 	// draft moves only for work a bead source proves is still open.
@@ -522,6 +526,10 @@ func Build(in Input) Model {
 		observed[nr.Name] = r.ObservedAt
 		if nr.Name == "amq" {
 			amqStatus, amqDetail = r.Status, r.Detail
+			m.followsKnown = true
+			m.followsRead = r.FollowsRead
+			m.ownerFollows = slices.Clone(r.Follows)
+			m.followReadErrors = slices.Clone(r.FollowReadErrors)
 			m.InstructionsRead = r.InstructionsRead
 			m.InstructionsTruncated = r.InstructionsTruncated
 			m.InstructionHistoryUnread = r.InstructionHistoryUnread

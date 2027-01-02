@@ -459,6 +459,9 @@ type Result struct {
 	UnboundClaudeLists       []ClaudeUnboundList    `json:"unbound_claude_lists,omitempty"`
 	Namespace                string                 `json:"namespace,omitempty"`
 	Items                    []Item
+	Follows                  []OwnerFollow      `json:"follows,omitempty"`
+	FollowsRead              bool               `json:"follows_read,omitempty"`
+	FollowReadErrors         []FollowReadError  `json:"follow_read_errors,omitempty"`
 	Instructions             []OwnerInstruction `json:"-"`
 	InstructionsRead         bool               `json:"-"`
 	InstructionsTruncated    int                `json:"-"`

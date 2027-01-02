@@ -318,3 +318,24 @@ div.option > .option-why { display: block; }
 .messages-dismissed { margin-top: 20px; }
 .messages-dismissed > summary { color: var(--muted); font-size: 13px; font-weight: 600; }
 .messages-dismissed > .inbox-list { margin-top: 8px; }
+
+/* Followed results are separate from owed mail. Open is the native summary;
+   Got it and Stop stay visible without opening the request body. */
+.follows { margin-top: 20px; }
+.follow-row { border-bottom: 1px solid var(--line); background: var(--surface); }
+.follow-row:last-child { border-bottom: 0; }
+.follow-state-label { flex: 0 0 auto; padding: 2px 7px; border-radius: 999px; background: var(--selected); color: var(--muted); font-size: 11px; text-transform: uppercase; }
+.follow-state-result .follow-state-label { color: var(--accent); }
+.follow-state-cannot_tell .follow-state-label { color: var(--warning); }
+.follow-detail h4 { margin: 12px 0 4px; font-size: 13px; }
+.follow-body { max-width: 72ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+.follow-result { padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--selected); }
+.result-id { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.follow-actions { padding: 0 20px 14px; margin-top: 0; }
+.follow-action-status { flex: 1 1 18rem; margin: 0; font-size: 13px; }
+@media (max-width: 600px) {
+  .follow-row .item-row-text { min-width: 0; }
+  .follow-row .question-title { overflow-wrap: anywhere; }
+  .follow-actions { padding-inline: 16px; }
+  .follow-actions .btn { min-height: 44px; }
+}

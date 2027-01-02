@@ -17,15 +17,17 @@ import (
 )
 
 type ownerActionPlan struct {
-	session    string
-	root       string
-	thread     string
-	recipient  string
-	argv       []string
-	stdin      string
-	resume     bool
-	teamUsable bool
-	coderScope board.OwnerModelChange
+	session       string
+	root          string
+	thread        string
+	recipient     string
+	argv          []string
+	stdin         string
+	resume        bool
+	teamUsable    bool
+	followSession string
+	followResult  string
+	coderScope    board.OwnerModelChange
 }
 
 type ownerActionOutcome struct {
@@ -94,6 +96,10 @@ func allowlistedOwnerArgv(argv []string) bool {
 		return false
 	}
 	switch argv[1] {
+	case "owner":
+		return (len(argv) == 7 || len(argv) == 8) && argv[2] == "unfollow" && argv[3] != "" &&
+			(len(argv) == 7 || argv[4] == "--stop") && argv[len(argv)-3] == "--me" &&
+			argv[len(argv)-2] == thread.HumanHandle && argv[len(argv)-1] == "--json"
 	case "send":
 		return true
 	case "instruction":
@@ -263,6 +269,9 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 		}
 	}
 	if q.Action == board.ActionInstructionAccept {
+		projection = state.ProjectFresh(cfg.Board, env.Now(), version, fresh)
+	}
+	if q.Action == board.ActionOwnerFollowEnd {
 		projection = state.ProjectFresh(cfg.Board, env.Now(), version, fresh)
 	}
 	var plan ownerActionPlan
