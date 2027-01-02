@@ -347,16 +347,16 @@ splitting a pane in that column downward: in Rex use `-b <id> --split=below`
 instead of `-b "$REX_BLOCK" --split=right --ratio 30`, in tmux use `-v -t <id>`
 instead of `-h -l 30% -t "$TMUX_PANE"`.
 
-- Open it only within what the owner agreed to, in a pane the owner can see.
-  The owner answers its trust and permission prompts. Never pass a
-  permission-bypass flag. Use the harness's sandbox where it has one; it must
-  let the seat write its mailbox, the inboxes it replies to, and the queue's
-  `meta/zap-register.lock`. Without that lock, drain and reply fail with
-  `ZAP_UNADMITTED`, which prints its path.
+- Open it only within what the owner agreed to for on-demand seats, in a pane
+  the owner can see. The owner answers its trust and permission prompts. Never
+  pass a permission-bypass flag. Use the harness's sandbox where it has one; it
+  must let the seat write its mailbox, the inboxes it replies to, and the
+  queue's `meta/zap-register.lock`. Without that lock, drain and reply fail
+  with `ZAP_UNADMITTED`, which prints its path.
 - Use one handle for each kind of helper. Opening it again reuses the mailbox;
   a handle with a live wake is refused.
-- Wait for its `done` reply before you close the pane. `amq send` still accepts mail for a closed seat, and
-  that mail waits until the seat opens again.
+- Wait for its `done` reply before you close the pane. `amq send` still accepts
+  mail for a closed seat, and that mail waits until the seat opens again.
 
 ### Standalone wake interrupt safety
 
