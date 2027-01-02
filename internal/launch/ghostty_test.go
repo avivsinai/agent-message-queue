@@ -29,6 +29,8 @@ type fakeGhostty struct {
 	unhealthy  bool
 	processes  string
 	reuseNext  string
+	// newTabError closes every window at one Apple event boundary in new-tab.
+	newTabError string
 	// stopped is a Ghostty that does not run. Like macOS, the fake starts it
 	// for launch and for every script that reads or changes windows by name,
 	// and records that it did. The process script and /bin/ps never start it.
@@ -126,6 +128,33 @@ func (f *fakeGhostty) closeTerminal(windowID, terminalID string) error {
 	return errors.New("ghostty window is absent")
 }
 
+func fakeGhosttyNewTabFallsBack(stage string) bool {
+	script, err := ghosttyScript("new-tab")
+	if err != nil {
+		return false
+	}
+	tryAt := strings.Index(script, "\n\t\ttry")
+	errorAt := strings.Index(script, "\n\t\ton error")
+	target := "set win to front window"
+	if stage == "create" {
+		target = "new tab in win"
+	}
+	targetAt := strings.Index(script, target)
+	zeroAt := strings.Index(script, "if (count of windows) is 0 then")
+	windowAt := strings.Index(script, "set win to new window with configuration cfg")
+	return tryAt >= 0 && targetAt > tryAt && errorAt > targetAt && zeroAt > errorAt && windowAt > zeroAt
+}
+
+func fakeGhosttyNewTabHandlesMissingValue() bool {
+	script, err := ghosttyScript("new-tab")
+	if err != nil {
+		return false
+	}
+	missingAt := strings.Index(script, "if win is missing value then set makeWindow to true")
+	createAt := strings.Index(script, "new tab in win")
+	return missingAt >= 0 && createAt > missingAt
+}
+
 func fakeGhosttyTabMissingAnswer() string {
 	script, err := ghosttyScript("tab-terminals")
 	if err != nil {
@@ -180,6 +209,19 @@ func (f *fakeGhostty) run(_ context.Context, args ...string) (string, error) {
 	case "launch":
 		return "", nil
 	case "new-tab":
+		fallbackHandled := false
+		if f.newTabError != "" {
+			stage := f.newTabError
+			f.newTabError = ""
+			f.windows = nil
+			if !fakeGhosttyNewTabFallsBack(stage) {
+				return "", fmt.Errorf("ghostty %s failed after its window closed", stage)
+			}
+			fallbackHandled = true
+		}
+		if len(f.windows) == 0 && !fallbackHandled && !fakeGhosttyNewTabHandlesMissingValue() {
+			return "", errors.New("new tab in missing value")
+		}
 		f.seq++
 		tabID := fmt.Sprintf("tab-%d", f.seq)
 		term := f.nextUUID()

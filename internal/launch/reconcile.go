@@ -2529,7 +2529,7 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 				return selected, backend, detect, false, nil
 			}
 			*outcomeReported = true
-			focused, err := focuser.Focus(FocusRequest{Binding: binding, Root: request.Root, Interactive: request.Interactive, ITermTab: request.ITermTab})
+			focused, err := focuser.Focus(FocusRequest{Binding: binding, Root: request.Root, ProjectRoot: request.ProjectRoot, Session: request.Session, Interactive: request.Interactive, ITermTab: request.ITermTab})
 			if err != nil {
 				markPlannedAgents(result, planned, 6, "backend_reconciliation_failed")
 				result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, err.Error()

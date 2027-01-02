@@ -23,21 +23,21 @@ import (
 )
 
 const (
-	ghosttyProfileVersion      = 1
-	ghosttyProfileVersionRange = ">=1.3.0 <2.0"
-	ghosttyBundleID            = "com.mitchellh.ghostty"
-	ghosttyInstancePrefix      = "ghostty-app:"
-	ghosttyWindowPrefix        = "ghostty:v1:window:"
-	ghosttyTabPrefix           = "ghostty:v1:tab:"
-	ghosttyTerminalPrefix      = "ghostty:v1:terminal:"
-	ghosttyTabMissingAnswer    = "tab-missing"
-	ghosttyTabMissingRemedy    = "close this team's terminals by hand, then run the same command again"
+	ghosttyProfileVersion       = 1
+	ghosttyProfileVersionRange  = ">=1.3.0 <2.0"
+	ghosttyBundleID             = "com.mitchellh.ghostty"
+	ghosttyInstancePrefix       = "ghostty-app:"
+	ghosttyWindowPrefix         = "ghostty:v1:window:"
+	ghosttyTabPrefix            = "ghostty:v1:tab:"
+	ghosttyTerminalPrefix       = "ghostty:v1:terminal:"
+	ghosttyTabMissingAnswer     = "tab-missing"
+	ghosttyCloseTerminalsRemedy = "close this team's terminals by hand, then run the same command again"
 )
 
 var (
 	errGhosttyTabMissing = errors.New("ghostty tab is missing")
 	errGhosttyTabAbsent  = errors.New("ghostty tab and its bound terminals are absent")
-	errGhosttyTabUnknown = errors.New("bound terminals remain outside this team's Ghostty tab; " + ghosttyTabMissingRemedy)
+	errGhosttyTabUnknown = errors.New("bound terminals remain outside this team's Ghostty tab")
 )
 
 type ghosttyGeneration struct {
@@ -518,7 +518,11 @@ func (b *GhosttyBackend) Close(req CloseRequest) (CloseResult, error) {
 				}
 				return InspectResult{Status: InspectAbsent}, nil
 			}
-			return b.inspect(ctx, binding)
+			inspection, err := b.inspect(ctx, binding)
+			if inspection.ghosttyTabMissing {
+				inspection.Evidence += "; " + ghosttyCloseTerminalsRemedy
+			}
+			return inspection, err
 		},
 		closeTerminal: func(ctx context.Context, id string) error {
 			_, err := b.run(ctx, "close-terminal", id, windowID, generation)
@@ -548,6 +552,16 @@ func (b *GhosttyBackend) Focus(req FocusRequest) (FocusResult, error) {
 	if err != nil || inspection.Status != InspectPresent {
 		if err != nil {
 			return FocusResult{}, err
+		}
+		if inspection.ghosttyTabMissing {
+			windowID, _, parseErr := parseGhosttyWindowResource(req.Binding)
+			if parseErr == nil {
+				remedy := ghosttyRestoreMovedLayoutRemedy(windowID)
+				if inspection.ghosttyWindowMissing {
+					remedy = ghosttyRecreateTabRemedy(req.ProjectRoot, req.Session)
+				}
+				inspection.Evidence += "; " + remedy
+			}
 		}
 		return FocusResult{Outcome: OutcomeActionRequired, Reason: inspection.Evidence}, nil
 	}
@@ -684,7 +698,7 @@ func (b *GhosttyBackend) inspect(ctx context.Context, binding BindingRecord) (In
 			return InspectResult{Status: InspectUnknown, Evidence: liveErr.Error(), ActionRequired: true}, nil
 		}
 		if live > 0 {
-			return InspectResult{Status: InspectUnknown, Evidence: fmt.Errorf("%d %w", live, errGhosttyTabUnknown).Error(), ActionRequired: true, ghosttyTabMissing: true}, nil
+			return InspectResult{Status: InspectUnknown, Evidence: fmt.Errorf("%d %w", live, errGhosttyTabUnknown).Error(), ActionRequired: true, ghosttyTabMissing: true, ghosttyWindowMissing: true}, nil
 		}
 		return InspectResult{Status: InspectAbsent, Evidence: "ghostty window is absent"}, nil
 	}
@@ -794,8 +808,12 @@ func ghosttyRecreateTabRemedy(project, session string) string {
 	return "let surviving seats finish their turns, close this team's tab, then run " + relaunchCommand(project, session, LauncherGhostty) + " from a separate terminal to recreate the fleet with saved conversations"
 }
 
+func ghosttyRestoreMovedLayoutRemedy(windowID string) string {
+	return "move this team's tab or moved terminal back into Ghostty window " + windowID + ", then run the same command again"
+}
+
 func ghosttyMissingTabRemedy(project, session string) string {
-	return "close this team's terminals by hand, then run " + relaunchCommand(project, session, LauncherGhostty)
+	return "let surviving seats finish their turns, close this team's terminals by hand, then run " + relaunchCommand(project, session, LauncherGhostty)
 }
 
 func ghosttyOrphanRemedy(journal LaunchJournal, root string) string {
@@ -1110,12 +1128,23 @@ on run argv
 	tell application "Ghostty"
 		set cfg to new surface configuration
 		set initial working directory of cfg to cwd
-		if (count of windows) is 0 then
+		set makeWindow to false
+		set win to missing value
+		try
+			set win to front window
+		on error errMsg number errNum
+			if (count of windows) is 0 then
+				set makeWindow to true
+			else
+				error errMsg number errNum
+			end if
+		end try
+		if win is missing value then set makeWindow to true
+		if makeWindow then
 			set win to new window with configuration cfg
 			set newTab to selected tab of win
 			set surface to "window"
 		else
-			set win to front window
 			set newTab to new tab in win with configuration cfg
 			set surface to "tab"
 		end if

@@ -296,8 +296,11 @@ type InspectResult struct {
 	// ghosttyUnbound names observed terminals without attributing ownership.
 	ghosttyUnbound []string
 	// ghosttyTabMissing marks a tab that left its bound window while its
-	// terminals remain live elsewhere. Remedies must close those terminals.
+	// terminals remain live elsewhere. Callers choose an operation-specific remedy.
 	ghosttyTabMissing bool
+	// ghosttyWindowMissing proves that the bound window no longer exists, so
+	// moving the tab back to that window is not an available remedy.
+	ghosttyWindowMissing bool
 }
 
 // GhosttySeatEvidence identifies a bound seat that is absent from Ghostty's
@@ -332,6 +335,8 @@ type CloseResult struct {
 type FocusRequest struct {
 	Binding     BindingRecord
 	Root        *fsq.DeliveryRoot
+	ProjectRoot string
+	Session     string
 	Interactive bool
 	// ITermTab asks tmux, when no person's terminal can attach, to request
 	// the attach in a new tab of the caller's iTerm window.

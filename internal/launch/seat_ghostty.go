@@ -251,7 +251,11 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 	}
 	hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, binding)
 	if invErr != nil {
-		r.refuse("layout_unverified", invErr.Error())
+		detail := invErr.Error()
+		if errors.Is(invErr, errGhosttyTabUnknown) {
+			detail += "; " + ghosttyRestoreMovedLayoutRemedy(windowID)
+		}
+		r.refuse("layout_unverified", detail)
 		return r
 	}
 
@@ -270,7 +274,11 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 		}
 		switch {
 		case liveCount > 0:
-			r.refuse("seat_leaf_moved", fmt.Sprintf("ghostty terminal %s for %s moved outside its bound window %s; %s", oldTermID, req.Handle, windowID, ghosttyTabMissingRemedy))
+			remedy := ghosttyRestoreMovedLayoutRemedy(windowID)
+			if !hasWin {
+				remedy = ghosttyRecreateTabRemedy(req.ProjectRoot, req.Session)
+			}
+			r.refuse("seat_leaf_moved", fmt.Sprintf("ghostty terminal %s for %s moved outside its bound window %s; %s", oldTermID, req.Handle, windowID, remedy))
 			return r
 		case hasWin && len(siblingTerms) > 0 && sameStringSet(liveTerms, siblingTerms):
 			panePresent = false
@@ -2044,7 +2052,11 @@ func removeGhosttySeat(req SeatRemoveRequest, binding BindingRecord, r SeatRepla
 	}
 	hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, binding)
 	if invErr != nil {
-		r.refuse("layout_unverified", invErr.Error())
+		detail := invErr.Error()
+		if errors.Is(invErr, errGhosttyTabUnknown) {
+			detail += "; " + ghosttyRestoreMovedLayoutRemedy(windowID)
+		}
+		r.refuse("layout_unverified", detail)
 		return r
 	}
 
@@ -2063,7 +2075,11 @@ func removeGhosttySeat(req SeatRemoveRequest, binding BindingRecord, r SeatRepla
 		}
 		switch {
 		case liveCount > 0:
-			r.refuse("seat_leaf_moved", fmt.Sprintf("ghostty terminal %s for %s moved outside bound window %s; %s", oldTermID, req.Handle, windowID, ghosttyTabMissingRemedy))
+			remedy := ghosttyRestoreMovedLayoutRemedy(windowID)
+			if !hasWin {
+				remedy = ghosttyRecreateTabRemedy(req.ProjectRoot, req.Session)
+			}
+			r.refuse("seat_leaf_moved", fmt.Sprintf("ghostty terminal %s for %s moved outside bound window %s; %s", oldTermID, req.Handle, windowID, remedy))
 			return r
 		case hasWin && sameStringSet(liveTerms, siblingTerms):
 			panePresent = false

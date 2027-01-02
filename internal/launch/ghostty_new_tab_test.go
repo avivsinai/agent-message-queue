@@ -121,6 +121,41 @@ func TestGhosttyCreateFallsBackToWindowWhenFrontWindowCloses(t *testing.T) {
 	}
 }
 
+// Review finding: Ghostty returns missing value for front window with no windows, and launch must create a window.
+func TestGhosttyCreateWithNoWindowsReturnsCreatedWindow(t *testing.T) {
+	backend, fake := newFakeGhosttyBackend(t)
+	fake.windows = nil
+	created := createGhosttyNewTabBinding(t, backend, "team", "019c5a10-75d8-7eef-8db7-5ee77f70f026")
+	if !created.NewWindow || created.Outcome != OutcomeCreated || len(fake.windows) != 1 {
+		t.Fatalf("zero-window create = %#v, windows %#v", created, fake.windows)
+	}
+}
+
+// Review finding: a front window that closes before lookup must fall back to a new window.
+func TestGhosttyCreateRecoversWhenFrontWindowDisappearsBeforeLookup(t *testing.T) {
+	backend, fake := newFakeGhosttyBackend(t)
+	fake.windows = []fakeGhosttyWindow{{id: "front-window", tabID: "front-tab", terminals: []string{fake.nextUUID()}}}
+	fake.newTabError = "front"
+	created := createGhosttyNewTabBinding(t, backend, "team", "019c5a10-75d8-7eef-8db7-5ee77f70f024")
+	if !created.NewWindow || len(fake.windows) != 1 || fake.windows[0].id == "front-window" {
+		t.Fatalf("front-window fallback = %#v, windows %#v", created, fake.windows)
+	}
+}
+
+// Review finding: an error after tab creation starts must stay unknown instead of opening a duplicate team.
+func TestGhosttyCreateStaysUnknownWhenWindowDisappearsDuringTabCreate(t *testing.T) {
+	backend, fake := newFakeGhosttyBackend(t)
+	fake.windows = []fakeGhosttyWindow{{id: "front-window", tabID: "front-tab", terminals: []string{fake.nextUUID()}}}
+	fake.newTabError = "create"
+	_, err := backend.Create(ghosttyNewTabRequest(t, "team", "019c5a10-75d8-7eef-8db7-5ee77f70f025"))
+	if err == nil || !strings.Contains(err.Error(), "ghostty tab creation is unacknowledged; unknown, never guessed") {
+		t.Fatalf("Create error = %v, want unacknowledged unknown", err)
+	}
+	if len(fake.windows) != 0 {
+		t.Fatalf("uncertain tab create opened a fallback window: %#v", fake.windows)
+	}
+}
+
 func TestGhosttyCreateParseFailureKeepsWindowAttempt(t *testing.T) {
 	backend, _ := newFakeGhosttyBackend(t)
 	run := backend.run
@@ -371,6 +406,19 @@ func TestGhosttyScriptTextCoversRealTabAnswers(t *testing.T) {
 			t.Fatalf("tab-terminals script does not return the missing-tab sentinel: %q, %v", script, err)
 		}
 	})
+	// Review finding: a thrown front-window lookup must not read an unset win variable.
+	t.Run("front window variable initialized", func(t *testing.T) {
+		script, err := ghosttyScript("new-tab")
+		if err != nil {
+			t.Fatal(err)
+		}
+		initAt := strings.Index(script, "set win to missing value")
+		tryAt := strings.Index(script, "\n\t\ttry")
+		readAt := strings.Index(script, "set win to front window")
+		if initAt < 0 || tryAt < 0 || readAt < 0 || initAt > tryAt || initAt > readAt {
+			t.Fatalf("new-tab must initialize win before try and its first read: %q", script)
+		}
+	})
 	t.Run("atomic create", func(t *testing.T) {
 		script, err := ghosttyScript("new-tab")
 		if err != nil {
@@ -465,12 +513,63 @@ func dragGhosttyTestMainTabToNewWindow(t *testing.T, fake *fakeGhostty, binding 
 	fake.windows = append(fake.windows, dragged)
 }
 
+func restoreGhosttyDraggedTab(t *testing.T, fake *fakeGhostty, binding BindingRecord) {
+	t.Helper()
+	windowID, _, err := parseGhosttyWindowResource(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tabID, err := ghosttyTabResource(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var moved fakeGhosttyTab
+	found := false
+	keptWindows := fake.windows[:0]
+	for _, window := range fake.windows {
+		if window.tabID == tabID {
+			moved = fakeGhosttyTab{id: tabID, terminals: slices.Clone(window.terminals)}
+			window.tabID, window.terminals = "", nil
+			found = true
+		}
+		keptTabs := window.extraTabs[:0]
+		for _, tab := range window.extraTabs {
+			if tab.id == tabID {
+				moved = fakeGhosttyTab{id: tab.id, terminals: slices.Clone(tab.terminals)}
+				found = true
+				continue
+			}
+			keptTabs = append(keptTabs, tab)
+		}
+		window.extraTabs = keptTabs
+		if window.tabID != "" || len(window.extraTabs) > 0 {
+			keptWindows = append(keptWindows, window)
+		}
+	}
+	if !found {
+		t.Fatalf("dragged tab %q not found", tabID)
+	}
+	fake.windows = keptWindows
+	for i := range fake.windows {
+		if fake.windows[i].id != windowID {
+			continue
+		}
+		if fake.windows[i].tabID == "" {
+			fake.windows[i].tabID, fake.windows[i].terminals = moved.id, moved.terminals
+		} else {
+			fake.windows[i].extraTabs = append(fake.windows[i].extraTabs, moved)
+		}
+		return
+	}
+	fake.windows = append(fake.windows, fakeGhosttyWindow{id: windowID, tabID: moved.id, terminals: moved.terminals})
+}
+
 func requireGhosttyDraggedTabRemedy(t *testing.T, got ReconcileResult, err error, project string) {
 	t.Helper()
 	if err != nil || got.AggregateCode != 6 {
 		t.Fatalf("result = %#v, %v, want action-required", got, err)
 	}
-	for _, want := range []string{"close this team's terminals by hand", relaunchCommand(project, "collab", LauncherGhostty)} {
+	for _, want := range []string{"let surviving seats finish their turns", "close this team's terminals by hand", relaunchCommand(project, "collab", LauncherGhostty)} {
 		if !strings.Contains(got.Remedy, want) {
 			t.Fatalf("remedy = %q, want %q", got.Remedy, want)
 		}
@@ -530,25 +629,50 @@ func TestGhosttyMergedWindowDoesNotDuplicateTeam(t *testing.T) {
 	}
 }
 
-// Review finding: close and focus must put the live-terminal count first and advise retrying the same command.
-func TestGhosttyDraggedTabCloseShowsRemedy(t *testing.T) {
+// Review finding: close keeps terminal-close advice, but focus must restore the moved tab and then attach.
+func TestGhosttyDraggedTabCloseAndFocusRemedies(t *testing.T) {
 	backend, fake := newFakeGhosttyBackend(t)
 	created := createGhosttyNewTabBinding(t, backend, "team", "019c5a10-75d8-7eef-8db7-5ee77f70f022")
 	addGhosttySiblingTeamTab(fake)
 	dragGhosttyTestMainTabToNewWindow(t, fake, created.Binding)
 	closed, err := backend.Close(CloseRequest{Binding: created.Binding, Root: tmuxTestRoot(t, "claude", "codex")})
-	if err != nil || closed.Outcome != OutcomeActionRequired {
-		t.Fatalf("Close = %#v, %v, want action-required", closed, err)
+	if err != nil || closed.Outcome != OutcomeActionRequired || !strings.HasPrefix(closed.Reason, "2 ") ||
+		!strings.Contains(closed.Reason, "close this team's terminals by hand") || !strings.HasSuffix(closed.Reason, "then run the same command again") {
+		t.Fatalf("Close = %#v, %v, want count-first terminal-close remedy", closed, err)
 	}
 	focused, err := backend.Focus(FocusRequest{Binding: created.Binding, Root: tmuxTestRoot(t, "claude", "codex")})
-	if err != nil || focused.Outcome != OutcomeActionRequired {
-		t.Fatalf("Focus = %#v, %v, want action-required", focused, err)
+	windowID, _, _ := parseGhosttyWindowResource(created.Binding)
+	wantRemedy := "move this team's tab or moved terminal back into Ghostty window " + windowID + ", then run the same command again"
+	if err != nil || focused.Outcome != OutcomeActionRequired || !strings.HasPrefix(focused.Reason, "2 ") ||
+		!strings.Contains(focused.Reason, wantRemedy) || strings.Contains(focused.Reason, "close this team's terminals") {
+		t.Fatalf("Focus = %#v, %v, want non-destructive move-back remedy", focused, err)
 	}
-	for caller, reason := range map[string]string{"Close": closed.Reason, "Focus": focused.Reason} {
-		if !strings.HasPrefix(reason, "2 ") || !strings.Contains(reason, "close this team's terminals by hand") ||
-			!strings.HasSuffix(reason, "then run the same command again") || strings.Contains(reason, "amq launch") {
-			t.Fatalf("%s reason = %q, want count-first terminal-close and same-command remedy", caller, reason)
-		}
+	restoreGhosttyDraggedTab(t, fake, created.Binding)
+	focused, err = backend.Focus(FocusRequest{Binding: created.Binding, Root: tmuxTestRoot(t, "claude", "codex")})
+	if err != nil || focused.Outcome != OutcomeAttached {
+		t.Fatalf("Focus after restoring tab = %#v, %v, want attached", focused, err)
+	}
+}
+
+// Review finding: a missing original window needs whole-team recovery after turns finish, not an impossible move-back.
+func TestGhosttyFocusWithMissingWindowUsesWholeTeamRecovery(t *testing.T) {
+	backend, fake, request, binding := seedGhosttyMissingSeatRefusal(t)
+	writeGhosttyMissingSeatBinding(t, request, binding)
+	dragGhosttyTestMainTabToNewWindow(t, fake, binding)
+	fake.windows = fake.windows[1:]
+	focused, err := backend.Focus(FocusRequest{Binding: binding, Root: request.Root, ProjectRoot: request.ProjectRoot, Session: request.Session})
+	want := ghosttyRecreateTabRemedy(request.ProjectRoot, request.Session)
+	if err != nil || focused.Outcome != OutcomeActionRequired || !strings.Contains(focused.Reason, want) || strings.Contains(focused.Reason, "move this team's tab") {
+		t.Fatalf("Focus = %#v, %v, want whole-team recovery %q", focused, err, want)
+	}
+	tabID, err := ghosttyTabResource(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.closeTab("dragged-window", tabID)
+	got, err := Reconcile(request)
+	if err != nil || got.AggregateCode != 0 || got.Outcome != OutcomeCreated {
+		t.Fatalf("whole-team recovery = %#v, %v, want created", got, err)
 	}
 }
 
