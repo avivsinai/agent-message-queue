@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -122,6 +123,29 @@ func TestAnsweredDecisionMarksTypedChoice(t *testing.T) {
 				t.Errorf("typed answer %q marked the wrong option:\n%s", tc.answer, direct)
 			}
 		})
+	}
+}
+
+func TestAnsweredPermissionQuestionShowsRealChoice(t *testing.T) {
+	question := requestMessage("ask-permission", format.KindQuestion, "p2p/lead__user", "lead", []string{reservedHuman}, "owner", requestNow.Add(-3*time.Hour))
+	question.Labels = []string{permlearn.QuestionLabel}
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Allow once"},{"label":"Keep blocked"}]}}`), &question.Context); err != nil {
+		t.Fatal(err)
+	}
+	answer := requestMessage("answer-permission", format.KindAnswer, question.Thread, reservedHuman, []string{"lead"}, "owner", requestNow.Add(-2*time.Hour), question.ID)
+	answer.Body = "Allow once"
+	m := requestSnapshot(question, answer).Project(DefaultConfig(), requestNow, "test")
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	direct := answeredDirectContent(regexp.MustCompile(`(?s)<article class="answered-row".*?</article>`).FindString(page.String()))
+	// Review finding: the open-card permission filter removed the phone's real
+	// choice from answered history. History keeps every original option.
+	for _, want := range []string{`<div class="option selected"><span class="option-head">Allow once</span> <span class="recommended">Chosen</span></div>`, `<div class="option"><span class="option-head">Keep blocked</span></div>`} {
+		if !strings.Contains(direct, want) {
+			t.Errorf("answered permission question lacks %q:\n%s", want, direct)
+		}
 	}
 }
 

@@ -300,6 +300,7 @@ type pageInboxItem struct {
 	GateExternal, PermissionLearning bool
 	ID, Prefix, Title, Summary       string
 	Body                             string
+	BodyNoun                         string
 	BodyCut, BodyLong                bool
 	// BodyLede is the start of a long body: the card shows four lines of it
 	// and opens the whole text on a press.
@@ -893,6 +894,13 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		pi.Door = DoorOneWay
 	}
 	pi.BodyLede, pi.BodyLong = questionLede(it.Body)
+	pi.BodyNoun = "question"
+	switch it.Kind {
+	case format.KindReviewRequest:
+		pi.BodyNoun = "request"
+	case format.KindTodo:
+		pi.BodyNoun = "task"
+	}
 	pi.Thread = pageThread(it.Thread)
 	if it.teamRequest != nil {
 		pi.AnswerAction = ActionTeamCreate

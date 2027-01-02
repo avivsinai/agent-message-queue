@@ -2,6 +2,7 @@ package board
 
 import (
 	"cmp"
+	"encoding/json"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -104,6 +105,15 @@ type OwnerItem struct {
 	displayedDigest    string
 	permissionLearning bool
 	permissionRoot     string
+}
+
+// MarshalJSON keeps page-only todo bodies out of the released machine faces.
+func (it OwnerItem) MarshalJSON() ([]byte, error) {
+	type ownerItemJSON OwnerItem
+	if it.Kind == format.KindTodo {
+		it.Body, it.BodyCut = "", false
+	}
+	return json.Marshal(ownerItemJSON(it))
 }
 
 // OwnerOption is one option of a decision.
@@ -635,7 +645,7 @@ func answeredItems(messages map[string]Message, receipts map[string]AnswerReceip
 			bodyKey: publicMessageKey(question.Key, labelKey), answerNote: answeredNote(answer)}
 		it.body, it.bodyCut = ownerQuestionBody(question.Body)
 		if d, ok, _ := readDecision(question); ok {
-			it.options = ownerask.Options(question.Labels, d.Options)
+			it.options = d.Options
 		}
 		if it.Title == "" {
 			it.Title = "Question answered"
