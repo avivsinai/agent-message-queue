@@ -277,7 +277,7 @@ type modelTaskProjection struct {
 func briefChangeMatches(messages map[string]Message, event modelEvent, deliverySeats map[string]bool, after time.Time) bool {
 	for _, message := range messages {
 		if message.ID != event.briefChanged || message.Namespace != event.namespace || message.ContextError != "" ||
-			deliverySeats[message.From] || message.Context["event"] == "delivered" || firstTaskLabel(message.Labels) == "" {
+			deliverySeats[message.From] || message.Context["event"] == "delivered" || legacyModelDelivery(message) || firstTaskLabel(message.Labels) == "" {
 			continue
 		}
 		contextTask, ok := message.Context["task"].(string)
@@ -286,6 +286,18 @@ func briefChangeMatches(messages map[string]Message, event modelEvent, deliveryS
 		}
 		task, err := modelEventTaskID(contextTask, message.Labels)
 		if err != nil || task != event.task {
+			continue
+		}
+		for _, label := range message.Labels {
+			if strings.HasPrefix(label, "task:fix-of:") {
+				continue
+			}
+			if id, ok := strings.CutPrefix(label, "task:"); ok && id != event.task {
+				task = ""
+				break
+			}
+		}
+		if task == "" {
 			continue
 		}
 		at, err := time.Parse(time.RFC3339Nano, message.Created)

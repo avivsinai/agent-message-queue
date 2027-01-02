@@ -116,6 +116,10 @@ func legacyModelEventKind(kind string) bool {
 	return kind == "handoff" || kind == "review_request" || kind == "review_response"
 }
 
+func legacyModelDelivery(m Message) bool {
+	return m.Context["event"] == nil && (m.Kind == "handoff" || m.Kind == "review_request")
+}
+
 type deliveryAssignmentKey struct {
 	namespace, root, session, thread, task string
 }
@@ -264,10 +268,10 @@ func decodeModelEvent(m Message) (modelEvent, error) {
 	}
 	legacy := false
 	if event == "" {
-		switch m.Kind {
-		case "handoff", "review_request":
+		switch {
+		case legacyModelDelivery(m):
 			event, legacy = "delivered", true
-		case "review_response":
+		case m.Kind == "review_response":
 			event, legacy = "reviewed", true
 		default:
 			if firstFixOfLabel(m.Labels) == "" {

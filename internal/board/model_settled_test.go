@@ -180,17 +180,20 @@ func TestModelHistoryBriefChangedReviewOutcome(t *testing.T) {
 
 func TestModelHistoryVerifiesBriefChangedReference(t *testing.T) {
 	for _, test := range []struct {
-		name               string
-		value              any
-		referenceID        string
-		referenceTask      string
-		referenceMinute    int
-		referenceSession   string
-		referenceNamespace string
-		referenceRoot      string
-		referenceFrom      string
-		prunedReference    bool
-		valid              bool
+		name                 string
+		value                any
+		referenceID          string
+		referenceTask        string
+		referenceMinute      int
+		referenceSession     string
+		referenceNamespace   string
+		referenceRoot        string
+		referenceFrom        string
+		referenceKind        string
+		referenceContext     map[string]any
+		referenceExtraLabels []string
+		prunedReference      bool
+		valid                bool
 	}{
 		{name: "message between delivery and review", value: "change-message", referenceID: "change-message", referenceTask: "task-one", referenceMinute: 1, valid: true},
 		{name: "missing message", value: "missing-message"},
@@ -199,6 +202,11 @@ func TestModelHistoryVerifiesBriefChangedReference(t *testing.T) {
 		{name: "message in another root", value: "change-message", referenceID: "change-message", referenceTask: "task-one", referenceMinute: 1, referenceRoot: "/other-root"},
 		{name: "message in another namespace", value: "change-message", referenceID: "change-message", referenceTask: "task-one", referenceMinute: 1, referenceNamespace: "other"},
 		{name: "message from the delivering seat", value: "change-message", referenceID: "change-message", referenceTask: "task-one", referenceMinute: 1, referenceFrom: "alpha-1"},
+		// Review finding: legacy delivery records must not excuse rework or bypass the delivery-seat guard.
+		{name: "legacy handoff delivery", value: "change-message", referenceID: "change-message", referenceTask: "task-one", referenceMinute: 1, referenceFrom: "alpha-2", referenceKind: "handoff"},
+		{name: "legacy review request delivery", value: "change-message", referenceID: "change-message", referenceTask: "task-one", referenceMinute: 1, referenceFrom: "alpha-2", referenceKind: "review_request"},
+		// Review finding: every ordinary task label must agree with the referenced task.
+		{name: "conflicting second task label", value: "change-message", referenceID: "change-message", referenceTask: "task-one", referenceMinute: 1, referenceContext: map[string]any{"task": "task-one"}, referenceExtraLabels: []string{"task:task-two"}},
 		{name: "message before delivery", value: "change-message", referenceID: "change-message", referenceTask: "task-one", referenceMinute: -1},
 		{name: "message at delivery", value: "change-message", referenceID: "change-message", referenceTask: "task-one"},
 		{name: "message at review", value: "change-message", referenceID: "change-message", referenceTask: "task-one", referenceMinute: 2},
@@ -216,9 +224,14 @@ func TestModelHistoryVerifiesBriefChangedReference(t *testing.T) {
 				if from == "" {
 					from = "alpha-lead"
 				}
-				modelHistoryEvent(t, &state, created, test.referenceID, "alpha", from, "status", test.referenceMinute, nil, "task:"+test.referenceTask)
+				kind := test.referenceKind
+				if kind == "" {
+					kind = "status"
+				}
+				modelHistoryEvent(t, &state, created, test.referenceID, "alpha", from, kind, test.referenceMinute, test.referenceContext, "task:"+test.referenceTask)
 				key := state.BaseRoot + "#" + test.referenceID
 				reference := state.Messages[key]
+				reference.Labels = append(reference.Labels, test.referenceExtraLabels...)
 				if test.referenceSession != "" {
 					reference.Session = test.referenceSession
 				}
