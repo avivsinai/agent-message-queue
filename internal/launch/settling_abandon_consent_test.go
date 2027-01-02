@@ -129,7 +129,11 @@ func TestSettlingAbsentReplayGhosttyRecordsAbandonConsent(t *testing.T) {
 	j := writeSettlingAbsentJournal(t, f.replace, "seat_ghostty_mutated", "seat_ghostty_settling_written",
 		func(t *testing.T, j LaunchJournal) {
 			newID, _ := parseGhosttyTerminalResource(j.SeatOp.NewResource)
-			if _, err := f.base.fake.run(f.replace.Context, "close-terminal", newID); err != nil {
+			windowID, _, err := parseGhosttyWindowResource(j.SeatOp.Baseline)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.base.fake.closeTerminal(windowID, newID); err != nil {
 				t.Fatal(err)
 			}
 		})

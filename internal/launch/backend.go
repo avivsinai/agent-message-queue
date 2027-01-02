@@ -266,10 +266,13 @@ type CreateResult struct {
 	// Binding is a managed backend's candidate runtime record. The
 	// reconciliation engine is the only layer allowed to persist it under the
 	// session lease. plan_only backends leave it empty.
-	Binding  BindingRecord    `json:"binding,omitempty"`
-	Commands []EmittedCommand `json:"commands,omitempty"`
-	Plan     []byte           `json:"plan,omitempty"`
-	Reason   string           `json:"reason,omitempty"`
+	Binding BindingRecord `json:"binding,omitempty"`
+	// NewWindow is runtime reporting context. The binding's effective
+	// placement persists the same choice for recovery.
+	NewWindow bool             `json:"-"`
+	Commands  []EmittedCommand `json:"commands,omitempty"`
+	Plan      []byte           `json:"plan,omitempty"`
+	Reason    string           `json:"reason,omitempty"`
 }
 
 type InspectRequest struct {
@@ -292,6 +295,12 @@ type InspectResult struct {
 	tmuxPanesDiffer bool
 	// ghosttyUnbound names observed terminals without attributing ownership.
 	ghosttyUnbound []string
+	// ghosttyTabMissing marks a tab that left its bound window while its
+	// terminals remain live elsewhere. Callers choose an operation-specific remedy.
+	ghosttyTabMissing bool
+	// ghosttyWindowMissing proves that the bound window no longer exists, so
+	// moving the tab back to that window is not an available remedy.
+	ghosttyWindowMissing bool
 }
 
 // GhosttySeatEvidence identifies a bound seat that is absent from Ghostty's
@@ -326,6 +335,8 @@ type CloseResult struct {
 type FocusRequest struct {
 	Binding     BindingRecord
 	Root        *fsq.DeliveryRoot
+	ProjectRoot string
+	Session     string
 	Interactive bool
 	// ITermTab asks tmux, when no person's terminal can attach, to request
 	// the attach in a new tab of the caller's iTerm window.
@@ -359,6 +370,8 @@ type ReclaimResult struct {
 	Evidence  string             `json:"evidence"`
 	Resources []ResourceIdentity `json:"resources"`
 	Binding   BindingRecord      `json:"binding,omitempty"`
+	// ghosttyTabMissing carries the same terminal-live evidence as Inspect.
+	ghosttyTabMissing bool
 }
 
 // DefinitePreCreateError means Create proved that it made no backend resource.

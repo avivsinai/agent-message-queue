@@ -426,6 +426,7 @@ func TestGhosttyReplaceSeatPreflightRefusalsAndStop(t *testing.T) {
 		}
 	})
 
+	// Review finding: replacement of a merged-away seat must offer a non-destructive move-back remedy.
 	t.Run("moved_terminal_outside_window_refused", func(t *testing.T) {
 		f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
 		_, oldID, err := ghosttySeatIndex(f.base.binding(t), "coder")
@@ -442,6 +443,10 @@ func TestGhosttyReplaceSeatPreflightRefusalsAndStop(t *testing.T) {
 		if res.ExitCode != 6 || res.Reason != "seat_leaf_moved" {
 			t.Fatalf("moved terminal = %+v", res)
 		}
+		if res.Remedy == nil || !strings.Contains(*res.Remedy, "move this team's tab or moved terminal back into Ghostty window") ||
+			!strings.Contains(*res.Remedy, "then run the same command again") || strings.Contains(*res.Remedy, "close this team's terminals") {
+			t.Fatalf("moved terminal remedy = %q, want move-back remedy", seatRemedy(res))
+		}
 	})
 
 	t.Run("vanished_sole_window_refused", func(t *testing.T) {
@@ -450,6 +455,60 @@ func TestGhosttyReplaceSeatPreflightRefusalsAndStop(t *testing.T) {
 		res := ReplaceSeat(f.replace)
 		if res.ExitCode != 6 || res.Reason != "seat_terminal_absent" {
 			t.Fatalf("vanished sole window = %+v", res)
+		}
+	})
+
+	t.Run("vanished_sole_tab_names_tab", func(t *testing.T) {
+		f := newGhosttySeatFixture(t, []string{"solo"}, "solo", false)
+		addGhosttySiblingTeamTab(f.base.fake)
+		closeGhosttyTestTeamTab(t, f.base.fake, f.base.binding(t))
+		res := ReplaceSeat(f.replace)
+		if res.ExitCode != 6 || res.Reason != "seat_terminal_absent" || res.Remedy == nil || !strings.Contains(*res.Remedy, "team tab") {
+			t.Fatalf("vanished sole tab = %+v, want a tab-specific refusal", res)
+		}
+	})
+
+	// Review finding: moving a dragged tab back must make seat replacement safe to retry.
+	t.Run("dragged_tab_restore_then_replace_works", func(t *testing.T) {
+		f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
+		addGhosttySiblingTeamTab(f.base.fake)
+		binding := f.base.binding(t)
+		dragGhosttyTestMainTabToNewWindow(t, f.base.fake, binding)
+		res := ReplaceSeat(f.replace)
+		if res.ExitCode != 6 || res.Remedy == nil || !strings.Contains(*res.Remedy, "move this team's tab or moved terminal back into Ghostty window") ||
+			strings.Contains(*res.Remedy, "close this team's terminals") {
+			t.Fatalf("dragged tab = %+v, want move-back remedy", res)
+		}
+		restoreGhosttyDraggedTab(t, f.base.fake, binding)
+		if res = ReplaceSeat(f.replace); res.ExitCode != 0 {
+			t.Fatalf("replacement after restoring tab = %+v, want success", res)
+		}
+	})
+
+	// Review finding: a deleted original window requires whole-team recovery before replacement can succeed.
+	t.Run("missing_window_whole_team_recovery_then_replace_works", func(t *testing.T) {
+		f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
+		binding := f.base.binding(t)
+		dragGhosttyTestMainTabToNewWindow(t, f.base.fake, binding)
+		f.base.fake.windows = f.base.fake.windows[1:]
+		res := ReplaceSeat(f.replace)
+		want := ghosttyRecreateTabRemedy(f.replace.ProjectRoot, f.replace.Session)
+		if res.ExitCode != 6 || res.Remedy == nil || !strings.Contains(*res.Remedy, want) || strings.Contains(*res.Remedy, "move this team's tab") {
+			t.Fatalf("missing-window replacement = %+v, want whole-team recovery %q", res, want)
+		}
+		f.base.markSeatProcessExited(t, "lead")
+		f.base.markSeatProcessExited(t, "coder")
+		tabID, err := ghosttyTabResource(binding)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.base.fake.closeTab("dragged-window", tabID)
+		recovered, err := Reconcile(f.base.request)
+		if err != nil || recovered.AggregateCode != 0 || recovered.Outcome != OutcomeCreated {
+			t.Fatalf("whole-team recovery = %+v, %v, want created", recovered, err)
+		}
+		if res = ReplaceSeat(f.replace); res.ExitCode != 0 {
+			t.Fatalf("replacement after whole-team recovery = %+v, want success", res)
 		}
 	})
 
@@ -864,6 +923,7 @@ func TestGhosttyRemoveSeatHappyPathAndRefusals(t *testing.T) {
 		}
 	})
 
+	// Review finding: removal of a merged-away seat must offer a non-destructive move-back remedy.
 	t.Run("moved_seat", func(t *testing.T) {
 		t.Parallel()
 		moved := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
@@ -877,8 +937,59 @@ func TestGhosttyRemoveSeatHappyPathAndRefusals(t *testing.T) {
 			tabID:     "other-tab",
 			terminals: []string{oldID},
 		})
-		if res := RemoveSeat(moved.remove); res.ExitCode != 6 || res.Reason != "seat_leaf_moved" {
+		res := RemoveSeat(moved.remove)
+		if res.ExitCode != 6 || res.Reason != "seat_leaf_moved" {
 			t.Fatalf("moved terminal remove = %+v", res)
+		}
+		if res.Remedy == nil || !strings.Contains(*res.Remedy, "move this team's tab or moved terminal back into Ghostty window") ||
+			!strings.Contains(*res.Remedy, "then run the same command again") || strings.Contains(*res.Remedy, "close this team's terminals") {
+			t.Fatalf("moved terminal remove remedy = %q, want move-back remedy", seatRemedy(res))
+		}
+	})
+
+	// Review finding: moving a dragged tab back must make seat removal safe to retry.
+	t.Run("dragged_tab_restore_then_remove_works", func(t *testing.T) {
+		f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
+		addGhosttySiblingTeamTab(f.base.fake)
+		binding := f.base.binding(t)
+		dragGhosttyTestMainTabToNewWindow(t, f.base.fake, binding)
+		res := RemoveSeat(f.remove)
+		if res.ExitCode != 6 || res.Remedy == nil || !strings.Contains(*res.Remedy, "move this team's tab or moved terminal back into Ghostty window") ||
+			strings.Contains(*res.Remedy, "close this team's terminals") {
+			t.Fatalf("dragged tab remove = %+v, want move-back remedy", res)
+		}
+		restoreGhosttyDraggedTab(t, f.base.fake, binding)
+		if res = RemoveSeat(f.remove); res.ExitCode != 0 {
+			t.Fatalf("removal after restoring tab = %+v, want success", res)
+		}
+	})
+
+	// Review finding: a deleted original window requires whole-team recovery without the removed seat.
+	t.Run("missing_window_whole_team_recovery_removes_seat", func(t *testing.T) {
+		f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
+		binding := f.base.binding(t)
+		dragGhosttyTestMainTabToNewWindow(t, f.base.fake, binding)
+		f.base.fake.windows = f.base.fake.windows[1:]
+		res := RemoveSeat(f.remove)
+		want := ghosttyRecreateTabRemedy(f.remove.ProjectRoot, f.remove.Session)
+		if res.ExitCode != 6 || res.Remedy == nil || !strings.Contains(*res.Remedy, want) || strings.Contains(*res.Remedy, "move this team's tab") {
+			t.Fatalf("missing-window removal = %+v, want whole-team recovery %q", res, want)
+		}
+		f.base.markSeatProcessExited(t, "lead")
+		f.base.markSeatProcessExited(t, "coder")
+		tabID, err := ghosttyTabResource(binding)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.base.fake.closeTab("dragged-window", tabID)
+		request := f.base.request
+		request.Config = f.removeCfg
+		recovered, err := Reconcile(request)
+		if err != nil || recovered.AggregateCode != 0 || recovered.Outcome != OutcomeCreated {
+			t.Fatalf("whole-team removal recovery = %+v, %v, want created", recovered, err)
+		}
+		if got := boundHandlesSorted(f.base.binding(t)); !slices.Equal(got, []string{"lead"}) {
+			t.Fatalf("binding after removal recovery = %v, want only lead", got)
 		}
 	})
 

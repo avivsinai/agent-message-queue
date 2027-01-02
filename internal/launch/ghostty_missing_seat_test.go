@@ -37,7 +37,7 @@ func TestGhosttyMissingSeatRefusalNamesSeatsAndCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantCommand := "cd " + shellQuote(request.ProjectRoot) + " && amq launch --session " + shellQuote(request.Session) + " --launcher ghostty"
-	for _, part := range []string{"missing seat(s) codex", windowID, "let surviving seats finish their turns, close this window", wantCommand} {
+	for _, part := range []string{"missing seat(s) codex", windowID, "let surviving seats finish their turns, close this team's tab", wantCommand} {
 		if !strings.Contains(got.Remedy, part) {
 			t.Fatalf("remedy = %q, want %q", got.Remedy, part)
 		}
@@ -57,7 +57,7 @@ func TestGhosttyMissingSeatRefusalNamesSeatsAndCommand(t *testing.T) {
 	}
 	for _, op := range fake.ops()[beforeOps:] {
 		switch op[0] {
-		case "app-version", "list-windows", "app-generation", "window-terminals":
+		case "app-version", "list-windows", "app-generation", "tab-terminals":
 		default:
 			t.Fatalf("refusal mutated backend with op %v", op)
 		}
@@ -78,7 +78,7 @@ func TestGhosttyMissingSeatRemedyRequiresValidatedInspection(t *testing.T) {
 				original := backend.run
 				failNext := true
 				backend.run = func(ctx context.Context, args ...string) (string, error) {
-					if args[0] == "window-terminals" && failNext {
+					if args[0] == "tab-terminals" && failNext {
 						failNext = false
 						return "", errors.New("inventory temporarily unreadable")
 					}
@@ -105,7 +105,7 @@ func TestGhosttyMissingSeatRemedyRequiresLiveUnambiguousInventory(t *testing.T) 
 			survivor := fake.windows[0].terminals[0]
 			original := backend.run
 			backend.run = func(ctx context.Context, args ...string) (string, error) {
-				if args[0] != "window-terminals" {
+				if args[0] != "tab-terminals" {
 					return original(ctx, args...)
 				}
 				if kind == "closed after listing" {
@@ -759,7 +759,11 @@ func (f *ghosttyRecoveryFixture) closeSeatTerminal(t *testing.T, handle string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.fake.run(context.Background(), "close-terminal", id); err != nil {
+	windowID, _, err := parseGhosttyWindowResource(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.fake.closeTerminal(windowID, id); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -867,19 +871,18 @@ func TestGhosttySeatRecoveryTransactions(t *testing.T) {
 			var firstNonce string
 			run := f.backend.run
 			f.backend.run = func(ctx context.Context, args ...string) (string, error) {
-				if firstNonce != "" && args[0] == "window-terminals" {
+				out, runErr := run(ctx, args...)
+				if firstNonce != "" && runErr == nil && strings.Contains(out, ",") {
 					if _, exists, err := loadOptionalJournal(f.request.Root); err == nil && !exists {
 						lease, err := inspectLeaseLocked(f.request.Root)
 						if err != nil || lease.State != LeaseValid || lease.Nonce == firstNonce {
 							t.Fatalf("next seat inventory under lease %+v, first nonce %s, error %v", lease, firstNonce, err)
 						}
 						firstNonce = ""
-						out, err := run(ctx, args...)
 						f.fake.windows[0].terminals = append(f.fake.windows[0].terminals, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
-						return out, err
 					}
 				}
-				return run(ctx, args...)
+				return out, runErr
 			}
 			f.atSubmit = func(j LaunchJournal) { firstNonce = j.LaunchNonce; f.acknowledge(t, j.GhosttySeat.Handle) }
 			got, err := Reconcile(f.request)

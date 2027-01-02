@@ -117,7 +117,7 @@ size. Before creating a pane, tmux refuses a width that gives each consultant
 fewer than 10 columns after accounting for pane dividers. Allocation at the
 `9999` high-water mark refuses another identity.
 
-Ghostty equalizes the fresh window once, measures terminal columns, and then
+Ghostty equalizes the new team tab once, measures terminal columns, and then
 adjusts only the lead divider. After a failure that follows observed divider
 movement, it equalizes once more to restore the even split and logs the cause.
 The same 10-column minimum applies. Unavailable, stalled, or undersized

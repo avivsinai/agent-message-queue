@@ -190,11 +190,7 @@ func ghosttyPresentSeatCandidates(r ReconcileRequest, binding BindingRecord, mis
 	if !ok || !r.Config.RecoverExitedSeats || r.Rebind || r.HeldLease != nil || binding.Backend != LauncherGhostty || !ghosttyRosterMatches(r.Config.Agents, binding, nil) {
 		return targets
 	}
-	window, _, err := parseGhosttyWindowResource(binding)
-	if err != nil {
-		return targets
-	}
-	terminals, err := backend.windowTerminals(r.Context, window)
+	terminals, err := backend.bindingTerminals(r.Context, binding)
 	if err != nil {
 		return targets
 	}

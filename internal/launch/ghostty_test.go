@@ -29,6 +29,8 @@ type fakeGhostty struct {
 	unhealthy  bool
 	processes  string
 	reuseNext  string
+	// newTabError closes every window at one Apple event boundary in new-tab.
+	newTabError string
 	// stopped is a Ghostty that does not run. Like macOS, the fake starts it
 	// for launch and for every script that reads or changes windows by name,
 	// and records that it did. The process script and /bin/ps never start it.
@@ -53,6 +55,117 @@ type fakeGhosttyWindow struct {
 	id        string
 	tabID     string
 	terminals []string
+	extraTabs []fakeGhosttyTab
+}
+
+type fakeGhosttyTab struct {
+	id        string
+	terminals []string
+}
+
+func fakeGhosttyAllTerminals(window fakeGhosttyWindow) []string {
+	ids := slices.Clone(window.terminals)
+	for _, tab := range window.extraTabs {
+		ids = append(ids, tab.terminals...)
+	}
+	return ids
+}
+
+func (f *fakeGhostty) closeTab(windowID, tabID string) {
+	keptWindows := f.windows[:0]
+	for _, window := range f.windows {
+		if window.id != windowID {
+			keptWindows = append(keptWindows, window)
+			continue
+		}
+		if window.tabID == tabID {
+			window.tabID, window.terminals = "", nil
+		}
+		keptTabs := window.extraTabs[:0]
+		for _, tab := range window.extraTabs {
+			if tab.id != tabID {
+				keptTabs = append(keptTabs, tab)
+			}
+		}
+		window.extraTabs = keptTabs
+		if window.tabID != "" || len(window.extraTabs) > 0 {
+			keptWindows = append(keptWindows, window)
+		}
+	}
+	f.windows = keptWindows
+}
+
+func (f *fakeGhostty) closeTerminal(windowID, terminalID string) error {
+	want := strings.ToUpper(terminalID)
+	for i := range f.windows {
+		window := &f.windows[i]
+		if window.id != windowID {
+			continue
+		}
+		matches := 0
+		for _, id := range fakeGhosttyAllTerminals(*window) {
+			if strings.ToUpper(id) == want {
+				matches++
+			}
+		}
+		if matches != 1 {
+			return errors.New("ghostty terminal is not unique in the bound window")
+		}
+		window.terminals = slices.DeleteFunc(window.terminals, func(id string) bool { return strings.ToUpper(id) == want })
+		if len(window.terminals) == 0 {
+			window.tabID = ""
+		}
+		for j := range window.extraTabs {
+			tab := &window.extraTabs[j]
+			tab.terminals = slices.DeleteFunc(tab.terminals, func(id string) bool { return strings.ToUpper(id) == want })
+		}
+		window.extraTabs = slices.DeleteFunc(window.extraTabs, func(tab fakeGhosttyTab) bool { return len(tab.terminals) == 0 })
+		if window.tabID == "" && len(window.extraTabs) == 0 {
+			f.windows = slices.Delete(f.windows, i, i+1)
+		}
+		return nil
+	}
+	return errors.New("ghostty window is absent")
+}
+
+func fakeGhosttyNewTabFallsBack(stage string) bool {
+	script, err := ghosttyScript("new-tab")
+	if err != nil {
+		return false
+	}
+	tryAt := strings.Index(script, "\n\t\ttry")
+	errorAt := strings.Index(script, "\n\t\ton error")
+	target := "set win to front window"
+	if stage == "create" {
+		target = "new tab in win"
+	}
+	targetAt := strings.Index(script, target)
+	zeroAt := strings.Index(script, "if (count of windows) is 0 then")
+	windowAt := strings.Index(script, "set win to new window with configuration cfg")
+	return tryAt >= 0 && targetAt > tryAt && errorAt > targetAt && zeroAt > errorAt && windowAt > zeroAt
+}
+
+func fakeGhosttyNewTabHandlesMissingValue() bool {
+	script, err := ghosttyScript("new-tab")
+	if err != nil {
+		return false
+	}
+	missingAt := strings.Index(script, "if win is missing value then set makeWindow to true")
+	createAt := strings.Index(script, "new tab in win")
+	return missingAt >= 0 && createAt > missingAt
+}
+
+func fakeGhosttyTabMissingAnswer() string {
+	script, err := ghosttyScript("tab-terminals")
+	if err != nil {
+		return ""
+	}
+	_, rest, found := strings.Cut(script, `if (count of found) is 0 then return "`)
+	if !found {
+		return ""
+	}
+	answer, _, _ := strings.Cut(rest, `"`)
+	return answer
 }
 
 func (f *fakeGhostty) run(_ context.Context, args ...string) (string, error) {
@@ -95,25 +208,54 @@ func (f *fakeGhostty) run(_ context.Context, args ...string) (string, error) {
 		return f.generation, nil
 	case "launch":
 		return "", nil
-	case "new-window":
-		f.seq++
-		windowID := f.reuseNext
-		if windowID == "" {
-			windowID = fmt.Sprintf("tab-group-%d", f.seq)
+	case "new-tab":
+		fallbackHandled := false
+		if f.newTabError != "" {
+			stage := f.newTabError
+			f.newTabError = ""
+			f.windows = nil
+			if !fakeGhosttyNewTabFallsBack(stage) {
+				return "", fmt.Errorf("ghostty %s failed after its window closed", stage)
+			}
+			fallbackHandled = true
 		}
-		f.reuseNext = ""
+		if len(f.windows) == 0 && !fallbackHandled && !fakeGhosttyNewTabHandlesMissingValue() {
+			return "", errors.New("new tab in missing value")
+		}
+		f.seq++
 		tabID := fmt.Sprintf("tab-%d", f.seq)
 		term := f.nextUUID()
-		f.windows = append(f.windows, fakeGhosttyWindow{id: windowID, tabID: tabID, terminals: []string{term}})
-		return windowID + "|" + tabID + "|" + term, nil
+		if len(f.windows) == 0 {
+			windowID := f.reuseNext
+			if windowID == "" {
+				windowID = fmt.Sprintf("tab-group-%d", f.seq)
+			}
+			f.reuseNext = ""
+			f.windows = append(f.windows, fakeGhosttyWindow{id: windowID, tabID: tabID, terminals: []string{term}})
+			return windowID + "|" + tabID + "|" + term + "|window", nil
+		}
+		window := &f.windows[0]
+		window.extraTabs = append(window.extraTabs, fakeGhosttyTab{id: tabID, terminals: []string{term}})
+		return window.id + "|" + tabID + "|" + term + "|tab", nil
 	case "split":
 		parent := args[1]
 		for i := range f.windows {
-			for _, id := range f.windows[i].terminals {
+			window := &f.windows[i]
+			for _, id := range window.terminals {
 				if id == strings.ToUpper(parent) || id == parent {
 					term := f.nextUUID()
-					f.windows[i].terminals = append(f.windows[i].terminals, term)
+					window.terminals = append(window.terminals, term)
 					return term, nil
+				}
+			}
+			for tabIndex := range window.extraTabs {
+				tab := &window.extraTabs[tabIndex]
+				for _, id := range tab.terminals {
+					if id == strings.ToUpper(parent) || id == parent {
+						term := f.nextUUID()
+						tab.terminals = append(tab.terminals, term)
+						return term, nil
+					}
 				}
 			}
 		}
@@ -128,11 +270,20 @@ func (f *fakeGhostty) run(_ context.Context, args ...string) (string, error) {
 			ids = append(ids, window.id)
 		}
 		return strings.Join(ids, ","), nil
-	case "window-terminals":
+	case "tab-terminals":
 		for _, window := range f.windows {
-			if window.id == args[1] {
+			if window.id != args[1] {
+				continue
+			}
+			if window.tabID == args[2] {
 				return strings.Join(window.terminals, ","), nil
 			}
+			for _, tab := range window.extraTabs {
+				if tab.id == args[2] {
+					return strings.Join(tab.terminals, ","), nil
+				}
+			}
+			return fakeGhosttyTabMissingAnswer(), nil
 		}
 		return "", nil
 	case "terminal-processes":
@@ -147,7 +298,7 @@ func (f *fakeGhostty) run(_ context.Context, args ...string) (string, error) {
 		want := strings.ToUpper(args[1])
 		count := 0
 		for _, window := range f.windows {
-			for _, id := range window.terminals {
+			for _, id := range fakeGhosttyAllTerminals(window) {
 				if strings.ToUpper(id) == want {
 					count++
 				}
@@ -156,34 +307,16 @@ func (f *fakeGhostty) run(_ context.Context, args ...string) (string, error) {
 		return strconv.Itoa(count), nil
 	case "input-text", "send-key-enter", "send-control-c", "focus-terminal", "main-layout", "name-overrides":
 		return "ok", nil
-	case "close-window":
-		kept := f.windows[:0]
-		for _, window := range f.windows {
-			if window.id != args[1] {
-				kept = append(kept, window)
-			}
-		}
-		f.windows = kept
-		return "ok", nil
 	case "close-terminal":
-		if len(args) < 2 {
-			return "", errors.New("close-terminal requires a terminal id")
+		if len(args) < 4 {
+			return "", errors.New("close-terminal requires terminal, window, and generation")
 		}
-		want := strings.ToUpper(args[1])
-		keptWindows := f.windows[:0]
-		for _, window := range f.windows {
-			keptTerms := window.terminals[:0]
-			for _, id := range window.terminals {
-				if strings.ToUpper(id) != want {
-					keptTerms = append(keptTerms, id)
-				}
-			}
-			if len(keptTerms) > 0 {
-				window.terminals = keptTerms
-				keptWindows = append(keptWindows, window)
-			}
+		if args[3] != f.generation {
+			return "", errors.New("Ghostty process generation changed")
 		}
-		f.windows = keptWindows
+		if err := f.closeTerminal(args[2], args[1]); err != nil {
+			return "", err
+		}
 		return "ok", nil
 	default:
 		return "", fmt.Errorf("unknown ghostty op %q", op)
@@ -398,8 +531,12 @@ func TestGhosttyManagedCreateCrashHooksNeverSilentlyOrphan(t *testing.T) {
 				t.Fatal(err)
 			}
 			if stage == "journal_written" {
+				// Review finding: a lost pre-create answer must name the launch-journal cleanup command.
 				if result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || result.Reason != "ghostty_orphan_unclassified" {
 					t.Fatalf("unclassified orphan result=%#v", result)
+				}
+				if !strings.Contains(result.Remedy, "amq cleanup --launch-journal") {
+					t.Fatalf("unclassified orphan remedy = %q, want launch-journal cleanup", result.Remedy)
 				}
 				return
 			}

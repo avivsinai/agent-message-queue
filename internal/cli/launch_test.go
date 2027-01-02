@@ -310,7 +310,8 @@ func TestOutputLaunchResultSaysWhereANewLayoutOpens(t *testing.T) {
 		joined    bool
 		want      string
 	}{
-		{"ghostty", launch.LauncherGhostty, launch.OutcomeCreated, resolved(launch.LauncherGhostty, nil), false, "Session office: created via ghostty in a new window\n"},
+		{"ghostty tab", launch.LauncherGhostty, launch.OutcomeCreated, resolved(launch.LauncherGhostty, nil), false, "Session office: created via ghostty in a new tab\n"},
+		{"ghostty window", launch.LauncherGhostty, launch.OutcomeCreated, resolved(launch.LauncherGhostty, nil), false, "Session office: created via ghostty in a new window\n"},
 		{"rex", launch.LauncherRex, launch.OutcomeCreated, resolved(launch.LauncherRex, nil), false, "Session office: created via rex in a new tab\n"},
 		{"rex beside the launching pane", launch.LauncherRex, launch.OutcomeCreated, resolved(launch.LauncherRex, &launch.Placement{Target: launch.PlacementTargetCurrentWindow, Layout: launch.PlacementLayoutColumns, LauncherPane: "block:01234567-89ab-cdef-0123-456789abcdef"}), false, "Session office: created via rex in the current window\n"},
 		{"cmux", launch.LauncherCMux, launch.OutcomeCreated, resolved(launch.LauncherCMux, nil), false, "Session office: created via cmux in a new cmux workspace\n"},
@@ -324,7 +325,7 @@ func TestOutputLaunchResultSaysWhereANewLayoutOpens(t *testing.T) {
 		{"layout already open", launch.LauncherGhostty, launch.OutcomeAttached, resolved(launch.LauncherGhostty, nil), false, "Session office: attached via ghostty\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			result := launch.ReconcileResult{Session: "office", Backend: tt.backend, Outcome: tt.outcome, Placement: tt.placement, Joined: tt.joined}
+			result := launch.ReconcileResult{Session: "office", Backend: tt.backend, Outcome: tt.outcome, Placement: tt.placement, Joined: tt.joined, NewWindow: tt.name == "ghostty window"}
 			stdout, _, err := captureEnvOutput(t, func() error { return outputLaunchResult(false, result, nil, nil) })
 			if err != nil {
 				t.Fatal(err)

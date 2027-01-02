@@ -455,11 +455,18 @@ func launchPlace(result launch.ReconcileResult) string {
 			return " in a new tab"
 		case launch.LauncherTMux:
 			return " in a new tmux window"
+		case launch.LauncherGhostty:
+			if !result.NewWindow {
+				return " in a new tab"
+			}
 		}
 		return " in a new window"
 	case launch.PlacementTargetCurrentWindow:
 		if result.Backend == launch.LauncherCMux {
 			return " in a new cmux workspace"
+		}
+		if result.Backend == launch.LauncherGhostty {
+			return " in a new tab"
 		}
 		return " in the current window"
 	case launch.PlacementTargetSession:

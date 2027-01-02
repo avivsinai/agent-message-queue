@@ -241,8 +241,7 @@ func TestGhosttyLiveInteractiveShellRecovery(t *testing.T) {
 			toClose,
 			probeBackend.listWindowIDs,
 			func(c context.Context, id string) error {
-				_, runErr := probeBackend.run(c, "close-window", id)
-				return runErr
+				return ghosttyLiveCloseWindow(c, id)
 			},
 			5*time.Second,
 		)
@@ -331,7 +330,7 @@ exit 0
 	// with the test-owned ZDOTDIR instead of account dotfiles.
 	realRun := backend.run
 	backend.run = func(callCtx context.Context, args ...string) (string, error) {
-		if len(args) > 0 && args[0] == "new-window" {
+		if len(args) > 0 && args[0] == "new-tab" {
 			created, err := ghosttyLiveCreateIsolatedWindow(callCtx, args[1], zdotdir)
 			if err != nil {
 				return "", err
@@ -341,7 +340,7 @@ exit 0
 					recordOwnedWindow(id)
 				}
 			}
-			windowID, _, termID, parseErr := parseGhosttyCreatedWindow(created)
+			windowID, _, termID, _, parseErr := parseGhosttyCreatedWindow(created)
 			if parseErr == nil {
 				recordOwnedWindow(windowID)
 				waitGhosttyLiveGitstatusReady(t, realRun, termID, readyDir, gitstatus)
@@ -560,6 +559,24 @@ func shellSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
 
+func ghosttyLiveCloseWindow(ctx context.Context, windowID string) error {
+	const script = `
+on run argv
+	set winID to item 1 of argv
+	tell application "Ghostty"
+		set wins to windows whose id is winID
+		if (count of wins) is 0 then error "ghostty window is absent"
+		close window (item 1 of wins)
+	end tell
+end run
+`
+	out, err := exec.CommandContext(ctx, "osascript", "-e", script, windowID).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("close test-owned Ghostty window: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 func ghosttyLiveCreateIsolatedWindow(ctx context.Context, cwd, zdotdir string) (string, error) {
 	const script = `
 on run argv
@@ -572,7 +589,7 @@ on run argv
 		set environment variables of cfg to {"ZDOTDIR=" & zdotdir}
 		set win to new window with configuration cfg
 		set term to terminal 1 of selected tab of win
-		return (id of win) & "|" & (id of selected tab of win) & "|" & (id of term)
+		return (id of win) & "|" & (id of selected tab of win) & "|" & (id of term) & "|window"
 	end tell
 end run
 `

@@ -102,7 +102,11 @@ func verifyGhosttySeatContext(ctx context.Context, b *GhosttyBackend, binding Bi
 	return windowID, generation, nil
 }
 
-func inspectGhosttyWindowInventory(ctx context.Context, b *GhosttyBackend, windowID string) (bool, []string, error) {
+func inspectGhosttyWindowInventory(ctx context.Context, b *GhosttyBackend, binding BindingRecord) (bool, []string, error) {
+	windowID, _, err := parseGhosttyWindowResource(binding)
+	if err != nil {
+		return false, nil, err
+	}
 	windows, err := b.listWindowIDs(ctx)
 	if err != nil {
 		return false, nil, err
@@ -110,7 +114,10 @@ func inspectGhosttyWindowInventory(ctx context.Context, b *GhosttyBackend, windo
 	if !slices.Contains(windows, windowID) {
 		return false, nil, nil
 	}
-	ids, err := b.windowTerminals(ctx, windowID)
+	ids, err := b.bindingTerminals(ctx, binding)
+	if errors.Is(err, errGhosttyTabAbsent) {
+		return false, nil, nil
+	}
 	if err != nil {
 		return false, nil, err
 	}
@@ -242,9 +249,13 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 		r.refuse("invalid_bound_resource", err.Error())
 		return r
 	}
-	hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+	hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, binding)
 	if invErr != nil {
-		r.refuse("layout_unverified", invErr.Error())
+		detail := invErr.Error()
+		if errors.Is(invErr, errGhosttyTabUnknown) {
+			detail += "; " + ghosttyRestoreMovedLayoutRemedy(windowID)
+		}
+		r.refuse("layout_unverified", detail)
 		return r
 	}
 
@@ -263,12 +274,16 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 		}
 		switch {
 		case liveCount > 0:
-			r.refuse("seat_leaf_moved", fmt.Sprintf("ghostty terminal %s for %s moved outside its bound window %s", oldTermID, req.Handle, windowID))
+			remedy := ghosttyRestoreMovedLayoutRemedy(windowID)
+			if !hasWin {
+				remedy = ghosttyRecreateTabRemedy(req.ProjectRoot, req.Session)
+			}
+			r.refuse("seat_leaf_moved", fmt.Sprintf("ghostty terminal %s for %s moved outside its bound window %s; %s", oldTermID, req.Handle, windowID, remedy))
 			return r
 		case hasWin && len(siblingTerms) > 0 && sameStringSet(liveTerms, siblingTerms):
 			panePresent = false
 		case !hasWin && len(siblingTerms) == 0:
-			r.refuse("seat_terminal_absent", fmt.Sprintf("ghostty window %s for sole seat %s is absent; run amq launch or amq launch close", windowID, req.Handle))
+			r.refuse("seat_terminal_absent", fmt.Sprintf("ghostty window or team tab for sole seat %s in window %s is absent; run amq launch or amq launch close", req.Handle, windowID))
 			return r
 		default:
 			r.refuse("layout_unverified", fmt.Sprintf("bound ghostty window %s terminal inventory differs from binding", windowID))
@@ -409,7 +424,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 		r.refuse("layout_changed", ctxErr.Error())
 		return r
 	}
-	hasWin, liveTerms, invErr = inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+	hasWin, liveTerms, invErr = inspectGhosttyWindowInventory(req.Context, ghosttyBackend, binding)
 	if invErr != nil {
 		r.refuse("layout_changed", invErr.Error())
 		return r
@@ -552,7 +567,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 			r.refuse("layout_changed", cErr.Error())
 			return r
 		}
-		hasWinNow, liveNow, iErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+		hasWinNow, liveNow, iErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, binding)
 		if iErr != nil || !hasWinNow || !sameStringSet(liveNow, boundTerms) {
 			if rbErr := rollbackGhosttyPreDispatch(req.Root, lease, journal); rbErr != nil {
 				r.refuse("seat_rollback_conflict", rbErr.Error())
@@ -587,7 +602,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 			r.refuse("seat_replace_indeterminate", fmt.Sprintf("ghostty context changed before dispatching command to %s: %v", newTermID, cErr))
 			return r
 		}
-		hasWinNow, liveNow, iErr = inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+		hasWinNow, liveNow, iErr = inspectGhosttyWindowInventory(req.Context, ghosttyBackend, binding)
 		if iErr != nil || !hasWinNow || !sameStringSet(liveNow, boundTerms) {
 			r.Target.Resource = journal.SeatOp.NewResource
 			r.refuse("seat_replace_indeterminate", fmt.Sprintf("bound ghostty window %s changed before dispatching command to %s", windowID, newTermID))
@@ -659,7 +674,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 			r.refuse("seat_replace_partial", fmt.Sprintf("ghostty context changed after split %s: %v", newTermID, cErr))
 			return r
 		}
-		hasWinNow, liveNow, iErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+		hasWinNow, liveNow, iErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, binding)
 		if iErr != nil || !hasWinNow || !sameStringSet(liveNow, expectedTerms) {
 			r.Target.Resource = journal.SeatOp.NewResource
 			r.refuse("seat_replace_partial", fmt.Sprintf("ghostty window %s inventory changed after split %s", windowID, newTermID))
@@ -690,7 +705,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 			r.refuse("seat_replace_indeterminate", fmt.Sprintf("ghostty context changed before submitting command to %s: %v", newTermID, cErr))
 			return r
 		}
-		hasWinNow, liveNow, iErr = inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+		hasWinNow, liveNow, iErr = inspectGhosttyWindowInventory(req.Context, ghosttyBackend, binding)
 		if iErr != nil || !hasWinNow || !sameStringSet(liveNow, expectedTerms) {
 			r.Target.Resource = journal.SeatOp.NewResource
 			r.refuse("seat_replace_indeterminate", fmt.Sprintf("ghostty window %s inventory changed before submitting command to %s", windowID, newTermID))
@@ -914,7 +929,7 @@ func publishGhosttySeatReplacement(req SeatReplaceRequest, ghosttyBackend *Ghost
 		r.refuse("invalid_bound_resource", err.Error())
 		return r
 	}
-	hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+	hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, op.Baseline)
 	if invErr != nil {
 		r.refuse("layout_changed", invErr.Error())
 		return r
@@ -1071,7 +1086,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 		r.refuse("invalid_bound_resource", err.Error())
 		return r
 	}
-	hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+	hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, op.Baseline)
 	if invErr != nil {
 		r.refuse("layout_unverified", invErr.Error())
 		return r
@@ -1481,7 +1496,7 @@ func rollbackGhosttyIntentUnderLease(req SeatReplaceRequest, ghosttyBackend *Gho
 		r.refuse("layout_changed", ctxErr.Error())
 		return r
 	}
-	hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+	hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, op.Baseline)
 	if invErr != nil {
 		r.refuse("layout_changed", invErr.Error())
 		return r
@@ -1666,7 +1681,7 @@ func resumeGhosttySettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJou
 		return r
 	}
 
-	hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+	hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, op.Baseline)
 	if invErr != nil {
 		r.refuse("layout_unverified", invErr.Error())
 		return r
@@ -1827,7 +1842,7 @@ func applyGhosttySettlingAbsentSteps(req SeatReplaceRequest, ghosttyBackend *Gho
 		return r
 	}
 	if liveCount > 0 {
-		hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+		hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, op.Baseline)
 		if invErr != nil || !hasWin || !sameStringSet(liveTerms, expectedWithTarget) {
 			r.refuse("seat_leaf_moved", fmt.Sprintf("ghostty terminal %s is outside bound window %s", targetTermID, windowID))
 			return r
@@ -1861,7 +1876,7 @@ func applyGhosttySettlingAbsentSteps(req SeatReplaceRequest, ghosttyBackend *Gho
 		}
 	}
 	if !settlement.BindingAbsent {
-		hasWin2, liveTerms2, invErr2 := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+		hasWin2, liveTerms2, invErr2 := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, op.Baseline)
 		if invErr2 != nil || !hasWin2 || !sameStringSet(liveTerms2, siblingTerms) {
 			r.refuse("layout_changed", fmt.Sprintf("surviving siblings in ghostty window %s changed before settlement commit", windowID))
 			return r
@@ -2035,9 +2050,13 @@ func removeGhosttySeat(req SeatRemoveRequest, binding BindingRecord, r SeatRepla
 		r.refuse("invalid_bound_resource", err.Error())
 		return r
 	}
-	hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+	hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, binding)
 	if invErr != nil {
-		r.refuse("layout_unverified", invErr.Error())
+		detail := invErr.Error()
+		if errors.Is(invErr, errGhosttyTabUnknown) {
+			detail += "; " + ghosttyRestoreMovedLayoutRemedy(windowID)
+		}
+		r.refuse("layout_unverified", detail)
 		return r
 	}
 
@@ -2056,7 +2075,11 @@ func removeGhosttySeat(req SeatRemoveRequest, binding BindingRecord, r SeatRepla
 		}
 		switch {
 		case liveCount > 0:
-			r.refuse("seat_leaf_moved", fmt.Sprintf("ghostty terminal %s for %s moved outside bound window %s", oldTermID, req.Handle, windowID))
+			remedy := ghosttyRestoreMovedLayoutRemedy(windowID)
+			if !hasWin {
+				remedy = ghosttyRecreateTabRemedy(req.ProjectRoot, req.Session)
+			}
+			r.refuse("seat_leaf_moved", fmt.Sprintf("ghostty terminal %s for %s moved outside bound window %s; %s", oldTermID, req.Handle, windowID, remedy))
 			return r
 		case hasWin && sameStringSet(liveTerms, siblingTerms):
 			panePresent = false
@@ -2148,7 +2171,7 @@ func removeGhosttySeat(req SeatRemoveRequest, binding BindingRecord, r SeatRepla
 		r.refuse("layout_changed", ctxErr.Error())
 		return r
 	}
-	hasWin, liveTerms, invErr = inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+	hasWin, liveTerms, invErr = inspectGhosttyWindowInventory(req.Context, ghosttyBackend, binding)
 	if invErr != nil {
 		r.refuse("layout_changed", invErr.Error())
 		return r
@@ -2252,7 +2275,7 @@ func removeGhosttySeat(req SeatRemoveRequest, binding BindingRecord, r SeatRepla
 			r.refuse("seat_remove_unfinished", fmt.Sprintf("could not confirm absence of ghostty terminal %s: %v", oldTermID, errAfter))
 			return r
 		}
-		hasWin2, liveTerms2, invErr2 := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+		hasWin2, liveTerms2, invErr2 := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, binding)
 		if invErr2 != nil || !hasWin2 || !sameStringSet(liveTerms2, siblingTerms) {
 			r.refuse("seat_remove_unfinished", fmt.Sprintf("ghostty window %s surviving sibling inventory could not be confirmed after close", windowID))
 			return r
@@ -2319,7 +2342,7 @@ func recoverRemoveGhosttySeatOp(req SeatRemoveRequest, journal LaunchJournal, cu
 		r.refuse("invalid_bound_resource", err.Error())
 		return r
 	}
-	hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+	hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, op.Baseline)
 	if invErr != nil {
 		r.refuse("layout_unverified", invErr.Error())
 		return r
@@ -2488,7 +2511,7 @@ func rollbackRemoveGhosttyIntentUnderLease(req SeatRemoveRequest, ghosttyBackend
 			r.refuse("layout_changed", ctxErr.Error())
 			return false
 		}
-		hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+		hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, op.Baseline)
 		if invErr != nil || !hasWin || !sameStringSet(liveTerms, boundTerms) {
 			r.refuse("seat_remove_unfinished", "ghostty window state changed before clean rollback; rerun to inspect")
 			return false
@@ -2519,7 +2542,7 @@ func finalizeRemoveGhosttySeatUnderLease(req SeatRemoveRequest, ghosttyBackend *
 			r.refuse("layout_changed", fmt.Sprintf("cannot confirm absence of ghostty terminal %s: %v", oldTermID, cntErr))
 			return false
 		}
-		hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, windowID)
+		hasWin, liveTerms, invErr := inspectGhosttyWindowInventory(req.Context, ghosttyBackend, op.Baseline)
 		if invErr != nil || !hasWin || !sameStringSet(liveTerms, siblingTerms) {
 			r.refuse("layout_changed", fmt.Sprintf("surviving siblings in ghostty window %s changed before finalization", windowID))
 			return false

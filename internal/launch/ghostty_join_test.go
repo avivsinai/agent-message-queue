@@ -33,6 +33,7 @@ func seedGhosttyJoinBackendRequest(t *testing.T) (*GhosttyBackend, *fakeGhostty,
 	return backend, fake, request, binding
 }
 
+// Review finding: a join must preserve the original new-window placement in JSON and the saved binding.
 func TestGhosttyJoinUsesSharedJournal(t *testing.T) {
 	fake, request, binding := seedGhosttyJoinRequest(t)
 	result, err := Reconcile(request)
@@ -45,6 +46,9 @@ func TestGhosttyJoinUsesSharedJournal(t *testing.T) {
 	}
 	if len(updated.Resources.Resources) != len(binding.Resources.Resources)+1 || updated.LaunchNonce != binding.LaunchNonce || updated.Revision == "" {
 		t.Fatalf("updated binding = %+v", updated)
+	}
+	if updated.Placement.Effective.Target != PlacementTargetNewWindow || result.Placement.Effective.Target != PlacementTargetNewWindow {
+		t.Fatalf("join placement = saved %q, result %q; want %q", updated.Placement.Effective.Target, result.Placement.Effective.Target, PlacementTargetNewWindow)
 	}
 	if _, err := LoadJournal(request.Root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("join journal remains: %v", err)
@@ -305,7 +309,7 @@ func TestGhosttyJoinRetryRefusesClosedAcknowledgedTerminalWithoutHolder(t *testi
 			fake.windows[0].terminals = fake.windows[0].terminals[:len(fake.windows[0].terminals)-1]
 			fake.mu.Unlock()
 			result, err := Reconcile(request)
-			if err != nil || result.AggregateCode != 6 || !strings.Contains(result.Reason, "no holder proof") || !strings.Contains(result.Reason, "close this window") {
+			if err != nil || result.AggregateCode != 6 || !strings.Contains(result.Reason, "no holder proof") || !strings.Contains(result.Reason, "close this team's tab") {
 				t.Fatalf("retry without holder proof = %+v, %v", result, err)
 			}
 			splits, inputs := 0, 0
