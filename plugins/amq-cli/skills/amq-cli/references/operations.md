@@ -318,6 +318,46 @@ For an exited seat, `amq launch seat replace` starts a fresh conversation, and
 `amq launch seat remove` drops it after its handle leaves `.amq/launch.json`.
 See [Add one seat to a running launch](https://github.com/avivsinai/agent-message-queue/blob/main/docs/launch-api.md#add-one-seat-to-a-running-launch).
 
+### Open an on-demand seat
+
+`amq coop exec` in a new pane gives an agent a mailbox in your session without
+a declaration. AMQ does not manage this seat: it has no binding, and launch
+cannot resume or close it. Your terminal opens and closes the pane. For
+example, from your own seat, in the project directory:
+
+```bash
+seat=(amq coop exec --root "$AM_ROOT" --me helper --no-init
+  claude -- --model haiku 'You are an on-demand AMQ seat. Run amq drain --include-body. Do each task, answer it once with amq reply --id <message id> --kind status --labels done --notify wake --body "<result>", then end your turn.')
+
+# Rex: the pane ID is .block_ids[0]; close with: rex block close <id>
+rex split -b "$REX_BLOCK" --split=right --ratio 30 --focus=false --keep-open --json -- "${seat[@]}"
+
+# tmux: prints the pane ID; close with: tmux kill-pane -t <id>
+tmux split-window -d -h -l 30% -t "$TMUX_PANE" -P -F '#{pane_id}' "${seat[@]}"
+
+amq send --to helper --kind todo --body @task.md
+```
+
+Run only the line for your terminal. In any other terminal, ask the owner to
+open a pane in the project directory and run the `amq coop exec` command there,
+with the value of your `$AM_ROOT` written out; the owner also closes it.
+
+Keep your own pane's size: split it once, as above. Open each further seat by
+splitting a pane in that column downward: in Rex use `-b <id> --split=below`
+instead of `-b "$REX_BLOCK" --split=right --ratio 30`, in tmux use `-v -t <id>`
+instead of `-h -l 30% -t "$TMUX_PANE"`.
+
+- Open it only within what the owner agreed to for on-demand seats, in a pane
+  the owner can see. The owner answers its trust and permission prompts. Never
+  pass a permission-bypass flag. Use the harness's sandbox where it has one; it
+  must let the seat write its mailbox, the inboxes it replies to, and the
+  queue's `meta/zap-register.lock`. Without that lock, drain and reply fail
+  with `ZAP_UNADMITTED`, which prints its path.
+- Use one handle for each kind of helper. Opening it again reuses the mailbox;
+  a handle with a live wake is refused.
+- Wait for its `done` reply before you close the pane. `amq send` still accepts
+  mail for a closed seat, and that mail waits until the seat opens again.
+
 ### Standalone wake interrupt safety
 
 Standalone wake keeps urgent interrupt notices and the bell without injecting
