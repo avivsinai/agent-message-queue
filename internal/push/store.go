@@ -39,6 +39,7 @@ type state struct {
 	Key                           []byte
 	Subscriptions                 []string
 	Pending                       map[string]sessions  // opener ID to the sessions holding a copy
+	Followed                      map[string]bool      `json:",omitempty"` // follow ID to a proved result not yet ended
 	Problem                       string               `json:",omitempty"` // why the last scan may miss a request
 	Owed                          map[string]signal    `json:",omitempty"` // subscription to the push it did not get yet
 	GaveUp                        map[string]time.Time `json:",omitempty"`
@@ -256,9 +257,12 @@ func (s *Store) subscribeLocked(endpoint string, add bool) error {
 			return errors.New("device limit reached")
 		}
 		next.Subscriptions = append(subs, endpoint)
-		if len(next.Pending) > 0 {
-			ids := make(map[string]bool, len(next.Pending))
+		if len(next.Pending)+len(next.Followed) > 0 {
+			ids := make(map[string]bool, len(next.Pending)+len(next.Followed))
 			for id := range next.Pending {
+				ids[id] = true
+			}
+			for id := range next.Followed {
 				ids[id] = true
 			}
 			next.Owed = make(map[string]signal, len(s.data.Owed)+1)
@@ -283,15 +287,15 @@ func (s *Store) subscribeLocked(endpoint string, add bool) error {
 	return nil
 }
 
-// record saves pending requests and the notices they create together.
+// record saves pending requests, followed results and their notices together.
 // Previously published maps are immutable, including those held by a send.
-func (s *Store) record(pending map[string]sessions, problem string, fresh map[string]bool) error {
+func (s *Store) record(pending map[string]sessions, followed map[string]bool, problem string, fresh map[string]bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.data
-	next.Pending, next.Problem = pending, problem
+	next.Pending, next.Followed, next.Problem = pending, followed, problem
 	next.Owed = make(map[string]signal)
-	if len(pending) == 0 {
+	if len(pending)+len(followed) == 0 {
 		return s.commit(next)
 	}
 	for _, endpoint := range next.Subscriptions {
@@ -302,7 +306,7 @@ func (s *Store) record(pending map[string]sessions, problem string, fresh map[st
 		}
 		ids := make(map[string]bool, len(owed.IDs)+len(fresh))
 		for id := range owed.IDs {
-			if _, waits := pending[id]; waits {
+			if _, waits := pending[id]; waits || followed[id] {
 				ids[id] = true
 			}
 		}
@@ -435,7 +439,7 @@ func (s *Store) Status() string {
 	if d.Pending == nil {
 		status += ", no scan yet"
 	} else {
-		status += fmt.Sprintf(", known requests %d", len(d.Pending))
+		status += fmt.Sprintf(", known requests %d, followed results %d", len(d.Pending), len(d.Followed))
 	}
 	if d.Problem != "" {
 		status += "\nLast scan: " + d.Problem

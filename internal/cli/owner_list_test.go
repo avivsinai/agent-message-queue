@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // One project, written with the production writers, read by amq owner list
@@ -106,6 +107,25 @@ func TestOwnerListMatchesTheBoard(t *testing.T) {
 		if !strings.Contains(text, line) {
 			t.Fatalf("text lacks %q:\n%s", line, text)
 		}
+	}
+}
+
+func TestOwnerListIncludesOnlyProvedFollowResults(t *testing.T) {
+	payments := ownerListSession(t)
+	created := runOwnerFollowJSON(t, "follow", "--root", payments, "--me", "builder", "--subject", "Ship the fix", "--json")
+	followID := created["id"].(string)
+	runOwnerFollowJSON(t, "follow", "--root", payments, "--me", "builder", "--subject", "Still working", "--json")
+	rows := runOwnerFollowListJSON(t, payments, "builder")
+	var followed thread.Follow
+	for _, row := range rows {
+		if row.Record.ID == followID {
+			followed = row
+		}
+	}
+	result := runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--thread", followed.Record.Thread, "--kind", "status", "--notify", "passive", "--labels", "done", "--refs", followID, "--subject", "Fix shipped", "--body", "done", "--json")
+	listed := runOwnerListJSON(t, filepath.Dir(payments))
+	if listed.Open != 0 || listed.Followed != 1 || len(listed.Follows) != 1 || listed.Follows[0].Record.ID != followID || listed.Follows[0].Result == nil || listed.Follows[0].Result.ID != result["id"] {
+		t.Fatalf("owner list follows = %+v, count %d", listed.Follows, listed.Followed)
 	}
 }
 

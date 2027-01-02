@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -451,4 +452,62 @@ func hasCheckCode(checks []doctorCheck, code string) bool {
 		}
 	}
 	return false
+}
+
+func TestDoctorRequiresHybridTLSOnEachPublicEndpoint(t *testing.T) {
+	server := newFakeDoorServer(t, struct {
+		issuerOverride string
+		mcpStatus      int
+		omitS256       bool
+		relayStatus    int
+	}{})
+	cfg := &edgeConfig{Origin: server.URL, RelayOrigin: server.URL}
+	for _, group := range []tls.CurveID{tls.X25519MLKEM768, tls.X25519} {
+		client := server.Client()
+		tr := client.Transport.(*http.Transport).Clone()
+		tr.TLSClientConfig.CurvePreferences = []tls.CurveID{group}
+		t.Cleanup(tr.CloseIdleConnections)
+		r := runDoctorChecks(t.Context(), cfg, false, &fakeRunner{}, &http.Client{Transport: tr})
+		want := checkPass
+		if group == tls.X25519 {
+			want = checkFail
+		}
+		if r.OK != (want == checkPass) {
+			t.Fatalf("group %s: %+v", group, r)
+		}
+		for _, name := range []string{"tls", "oauth_protected_resource_tls", "mcp_unauthenticated_tls", "relay_endpoint_tls"} {
+			if !slices.ContainsFunc(r.Checks, func(c doctorCheck) bool {
+				return c.Name == name && c.Status == want && strings.HasSuffix(c.Detail, " "+group.String())
+			}) {
+				t.Fatalf("missing %s for %s: %+v", name, group, r.Checks)
+			}
+		}
+	}
+	for _, state := range []*tls.ConnectionState{nil, {Version: tls.VersionTLS13}, {Version: tls.VersionTLS12, CurveID: tls.X25519MLKEM768}} {
+		if c := probeTLS("tls", state); c.Status != checkFail || c.NextStep == "" {
+			t.Fatalf("unexpected TLS result: %+v", c)
+		}
+	}
+}
+
+func TestDoctorWarnsOnlyForDistinctExecutables(t *testing.T) {
+	first, alias, second := t.TempDir(), t.TempDir(), t.TempDir()
+	const name = "amq-link"
+	a, b := filepath.Join(first, name), filepath.Join(second, name)
+	if err := os.WriteFile(a, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(a, filepath.Join(alias, name)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", strings.Join([]string{first, first, alias, second}, string(os.PathListSeparator)))
+	if c, ok := shadowedTool(name); ok {
+		t.Fatalf("same executable: %+v", c)
+	}
+	if err := os.WriteFile(b, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if c, ok := shadowedTool(name); !ok || c.Status != checkWarn || !strings.Contains(c.Detail, a+" before "+b) {
+		t.Fatalf("missing warning: %+v", c)
+	}
 }
