@@ -62,7 +62,7 @@ func recordWakeSubmit(dirfd int, dir *wakeAgentDir, in wakeDialogHookInput) {
 	}
 }
 
-func (s *wakeStart) newInputGuard() *wakeInputGuard {
+func (s *wakeStart) newInputGuard(sensorEnabled bool) *wakeInputGuard {
 	if runtime.GOOS != "darwin" || s.requestedOwner == nil || s.injectVia != "" ||
 		(s.currentWake.Lock.WakeMode != wakeInjectModeRaw && s.currentWake.Lock.WakeMode != wakeInjectModePaste) {
 		return nil
@@ -81,6 +81,9 @@ func (s *wakeStart) newInputGuard() *wakeInputGuard {
 	}
 	guard := &wakeInputGuard{
 		sample: func() (ttyInputState, error) { return sampleGuardedTTY(tty) },
+	}
+	if sensorEnabled {
+		guard.startDraftSensor(tty)
 	}
 	if s.harness != "claude" && s.harness != "cursor" || !wakeSubmitModeSupported(s.harness == "cursor", s.currentWake.Lock.WakeMode) {
 		guard.installation = func() string { return inputGuardPlain }
