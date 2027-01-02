@@ -377,7 +377,7 @@ var codexRequirementsPath = "/etc/codex/requirements.toml"
 // a stale form (command, matcher, timeout, or async), or entries Codex skips: not
 // trusted as they are now, or disabled in /hooks. It reads the user layer and
 // the system requirements only.
-func checkCodexDialogHook() (doctorCheck, bool) {
+func checkCodexDialogHook() (result doctorCheck, present bool) {
 	path, err := codexHooksPath()
 	if err != nil {
 		return doctorCheck{}, false
@@ -396,16 +396,23 @@ func checkCodexDialogHook() (doctorCheck, bool) {
 			} `toml:"state"`
 		} `toml:"hooks"`
 	}
-	if raw, err := os.ReadFile(filepath.Join(codexHome, "config.toml")); err == nil {
-		_ = toml.Unmarshal(raw, &config)
-	}
+	configPath := filepath.Join(codexHome, "config.toml")
+	configErr := readCodexDialogTOML(configPath, &config)
 	var reqs struct {
 		AllowManagedHooksOnly bool           `toml:"allow_managed_hooks_only"`
 		Features              map[string]any `toml:"features"`
 	}
-	if raw, err := os.ReadFile(codexRequirementsPath); err == nil {
-		_ = toml.Unmarshal(raw, &reqs)
+	requirementsErr := readCodexDialogTOML(codexRequirementsPath, &reqs)
+	noticeErr, noticePath := configErr, configPath
+	if noticeErr == nil && requirementsErr != nil {
+		noticeErr, noticePath = requirementsErr, codexRequirementsPath
 	}
+	defer func() {
+		if noticeErr != nil {
+			result.dialogHookReadErr = &dialogHookConfigError{dialogHookErrorCause(noticeErr)}
+			result.dialogHookReadPath = noticePath
+		}
+	}()
 	if config.Features["hooks"] == false || config.Features["codex_hooks"] == false || reqs.Features["hooks"] == false || reqs.AllowManagedHooksOnly {
 		check.Message = "Codex runs no user hooks (features.hooks = false or allow_managed_hooks_only), so a wake doorbell can answer a Codex approval prompt"
 		return check, true
@@ -481,6 +488,26 @@ func checkCodexDialogHook() (doctorCheck, bool) {
 	check.Status = "ok"
 	check.Message = "installed"
 	return check, true
+}
+
+func readCodexDialogTOML(path string, out any) error {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	decodeErr := toml.Unmarshal(raw, out)
+	if decodeErr == nil {
+		return nil
+	}
+	// The same bytes decode into a plain map only when the syntax is valid.
+	var plain map[string]any
+	if toml.Unmarshal(raw, &plain) != nil {
+		return errors.New("settings is not valid TOML")
+	}
+	return errors.New("settings has a value of the wrong type")
 }
 
 // codexHookEntry is one marked handler of the Codex hooks file, with the
