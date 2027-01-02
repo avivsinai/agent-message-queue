@@ -208,11 +208,11 @@ while dialog, model-error, and limit states retain their precedence.
   the pi prompts, the Grok permission, question and sign-in prompts that
   [its status relay](../wake/grok.md#dialog-guard-grok-prompts) reports, and
   the coop exec Startup markers of Claude Code, Codex and Cursor. A Grok
-  prompt not reported again for ten minutes reads as unconfirmed while the
-  relay runs. A Grok seat with no open prompt reads `not_assessed`, never
-  `none`: no marker does not prove that Grok reports its prompts. After a
-  held Grok prompt, that `not_assessed` reading ends the notice under the
-  same activity rules as `none`. A request
+  prompt marker still on disk after ten minutes reads as unconfirmed unless
+  its relay is proven gone. A Grok seat with no open prompt reads
+  `not_assessed`, never `none`: no marker does not prove that Grok reports
+  its prompts. After a held Grok prompt, a complete `not_assessed` reading
+  ends the notice under the same activity rules as `none`. A request
   that Codex is set to review itself (`approvals_reviewer = "auto_review"`)
   counts only when the Codex session shows no progress for two minutes, and
   the notice says so.

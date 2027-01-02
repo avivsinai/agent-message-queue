@@ -328,9 +328,9 @@ type RosterEntry struct {
 	// Recovery requires activity after this time, not merely after OpenedAt.
 	// It outlives a newer prompt on the seat until such activity.
 	DialogLostAt time.Time `json:"dialog_lost_at,omitzero"`
-	// DialogClearedAt is the AMQ read that last found the seat's dialog state
-	// to be none, or not_assessed after a held Grok prompt; see
-	// keepDialogClearTimes.
+	// DialogClearedAt is the AMQ read that found the seat's dialog state to
+	// be none, or a complete not_assessed for a Grok seat, including a Grok
+	// seat that had no earlier prompt; see keepDialogClearTimes.
 	DialogClearedAt time.Time `json:"dialog_cleared_at,omitzero"`
 	// Note is the agent's own presence note: a self-report, never a fact
 	// about its work.

@@ -57,9 +57,12 @@ func retainDialogIncidents(previous []RosterEntry, usage *UsageView, next []Rost
 // keepDialogClearTimes runs after retention, so a lost marker without later
 // activity still reads unconfirmed here. A read that says none sets the time.
 // A complete read that says not_assessed for harness grok also sets it: the
-// relay writes a marker only while a prompt is open, and removes it when the
-// prompt closes or the relay is gone. An absent state, any other unassessed
-// state, and a failed, stale or partial read carry the time.
+// relay writes a marker only while a prompt is open. A killed relay leaves
+// its marker; the wake removes it once that process is gone, and the next
+// relay does too. An incomplete Grok not_assessed read cannot prove the
+// close, so it drops the clear time: otherwise that reading looks like a
+// proven close later and keeps an older time. An absent state, any other
+// unassessed state, and a failed or incomplete none carry the time.
 //
 // A newer prompt can replace a lost or still waiting one in the row, and a seat
 // can be missing from a read. The loss then stays on the row, and no clear time
@@ -87,6 +90,10 @@ func keepDialogClearTimes(previous []RosterEntry, usage *UsageView, next []Roste
 		}
 		switch {
 		case seat.Dialog == nil:
+		case !complete && seat.Dialog.State == "not_assessed" && seat.Dialog.Harness == harness.Grok:
+			// This reading is not a close. Keeping an older clear time
+			// would let the next complete read treat it as already clear.
+			seat.DialogClearedAt = time.Time{}
 		case dialogCleared(*seat, complete) && seat.DialogLostAt.IsZero():
 			if !old.DialogLostAt.IsZero() || old.DialogClearedAt.IsZero() || old.Dialog == nil || !dialogAlreadyClear(old.Dialog) {
 				seat.DialogClearedAt = observedAt
@@ -98,12 +105,14 @@ func keepDialogClearTimes(previous []RosterEntry, usage *UsageView, next []Roste
 }
 
 // dialogCleared reports a read that proves the seat holds no prompt. none is
-// that proof for harnesses whose source can be measured idle. For Grok, none
-// is never reported: a complete not_assessed read is the close, because the
-// relay writes a marker only while a prompt is open. A failed, stale or
-// partial read is not complete, so it cannot clear. agy also reads
-// not_assessed with no marker, and past the quiet hold while its marker can
-// still exist, so that reading is not a close for agy.
+// that proof for harnesses whose source can be measured idle, including when
+// the read is incomplete. For Grok, none is never reported: a complete
+// not_assessed read is the close, because the relay writes a marker only
+// while a prompt is open. A failed read, or a status other than OK, is not
+// complete, so it cannot clear Grok. A status OK read with coverage gaps
+// still counts. agy also reads not_assessed with no marker, and past the
+// quiet hold while its marker can still exist, so that reading is not a
+// close for agy.
 func dialogCleared(seat RosterEntry, complete bool) bool {
 	if seat.Dialog == nil {
 		return false

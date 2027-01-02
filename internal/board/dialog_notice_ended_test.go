@@ -238,3 +238,77 @@ func TestAnsweredGrokPromptNoticeLeavesTheInbox(t *testing.T) {
 		listed(t, state, done, 0)
 	})
 }
+
+// Review of the Grok prompt board change: after prompt A ended, a partial
+// read stored Grok not_assessed and kept A's clear time. The next complete
+// read treated that as already clear, so the notice for prompt B never left.
+func TestGrokNoticeEndsAfterAPartialReadFollowingAnEarlierPrompt(t *testing.T) {
+	store, projectID := acquisitionTestStore(t)
+	opened := time.Date(2026, time.December, 11, 12, 0, 0, 0, time.UTC)
+	promptA := RosterDialog{State: "open", OpenedAt: opened.Add(-30 * time.Minute).Format(time.RFC3339), Harness: "grok", What: "permission"}
+	promptB := RosterDialog{State: "open", OpenedAt: opened.Format(time.RFC3339), Harness: "grok", What: "permission"}
+	answered := RosterDialog{State: "not_assessed", Harness: "grok"}
+	seat := func(d *RosterDialog, active time.Time) []RosterEntry {
+		return []RosterEntry{{Session: "s1", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", LastReadAt: active, Dialog: d}}
+	}
+	var messages []Message
+	var evidence [][]byte
+	commit := func(at time.Time, status SourceStatus, roster []RosterEntry) Snapshot {
+		t.Helper()
+		state, err := store.CommitState(context.Background(), Acquisition{ProjectID: projectID, Input: Input{Now: at, Results: []NamedResult{
+			{Name: "amq", Result: Result{Status: status, ObservedAt: at,
+				AMQ:    &AMQContext{Sessions: []SessionInfo{{Name: "s1", Path: store.BaseRoot}}, Gates: []Gate{{Session: "s1", OpenCount: 1}}},
+				Roster: roster}},
+			{Name: "amq-history", Result: Result{Status: StatusOK, ObservedAt: at}},
+		}}, Messages: messages, Evidence: evidence})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+
+	commit(opened.Add(-30*time.Minute), StatusOK, seat(&promptA, time.Time{}))
+	commit(opened.Add(-20*time.Minute), StatusOK, seat(&answered, opened.Add(-21*time.Minute)))
+	state := commit(opened, StatusOK, seat(&promptB, time.Time{}))
+	plan, runner := noticeTestPlan(t, store)
+	plan.Recipients = []string{reservedHuman}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: reservedHuman, ValidHandle: true})
+	noticeAt := opened.Add(16 * time.Minute)
+	plan.Now, plan.Published = func() time.Time { return noticeAt }, &state
+	if report := Notify(context.Background(), plan); report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 1 {
+		t.Fatalf("notice: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
+	}
+	call := runner.calls[0]
+	entry := thread.Entry{ID: "notice-0", From: "floor", To: []string{call.argv[5]}, Thread: "p2p/floor__user", Subject: call.argv[slices.Index(call.argv, "--subject")+1], Kind: "status", Labels: []string{"floor"}, Body: call.body, Created: noticeAt.Format(time.RFC3339)}
+	if err := json.Unmarshal([]byte(call.argv[slices.Index(call.argv, "--context")+1]), &entry.Context); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages = []Message{MessageFromEntry(store.BaseRoot, store.BaseRoot, "s1", entry, evidenceDigest(raw))}
+	evidence = [][]byte{raw}
+	state = commit(noticeAt, StatusOK, seat(&promptB, time.Time{}))
+	if got := len(state.Project(DefaultConfig(), noticeAt, "test").Inbox.messages); got != 1 {
+		t.Fatalf("open prompt Inbox lists %d notices, want 1", got)
+	}
+
+	gone := opened.Add(17 * time.Minute)
+	state = commit(gone, StatusOK, seat(&answered, time.Time{}))
+	if got := len(state.Project(DefaultConfig(), gone, "test").Inbox.messages); got != 1 {
+		t.Fatalf("lost marker without later activity Inbox lists %d notices, want 1", got)
+	}
+
+	active := opened.Add(18 * time.Minute)
+	state = commit(active, StatusDegraded, seat(&answered, active))
+	if got := len(state.Project(DefaultConfig(), active, "test").Inbox.messages); got != 1 {
+		t.Fatalf("partial read after the answer Inbox lists %d notices, want 1", got)
+	}
+
+	done := opened.Add(19 * time.Minute)
+	state = commit(done, StatusOK, seat(&answered, active))
+	if got := len(state.Project(DefaultConfig(), done, "test").Inbox.messages); got != 0 {
+		t.Fatalf("complete read after the partial one Inbox lists %d notices, want 0", got)
+	}
+}

@@ -177,8 +177,8 @@ func dialogAssessed(name string) bool {
 // markers are prompts the owner must answer (dialogPromptMarker), and the
 // none rules (a guardless Claude Code or Codex seat, a pi seat without a
 // live bridge heartbeat, a markerless agy seat, a Grok seat, a guardless
-// Cursor seat). A Grok prompt whose relay still runs stays unconfirmed past
-// the quiet hold (retainedGrokPrompt).
+// Cursor seat). A Grok prompt marker still on disk stays unconfirmed past
+// the quiet hold unless its relay is proven gone (retainedGrokPrompt).
 // A Codex request that Codex reviews itself is no wait while
 // codexSelfReview keeps it quiet.
 // Fresh proves open; past the quiet hold the marker still exists, so the
@@ -226,7 +226,7 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 	sourceOn := false
 	for _, entry := range entries {
 		state, _ := evidence.entryState(entry, now, read, func(int) bool { return true })
-		if state == wakeDialogClosed && retainedGrokPrompt(entry) {
+		if state == wakeDialogClosed && retainedGrokPrompt(entry, identityHarness, now) {
 			state = wakeDialogUnknown
 		}
 		if state == wakeDialogClosed {
@@ -347,18 +347,28 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 	return opsAgentDialog{State: dialogStateNone, Harness: identityHarness}
 }
 
-// retainedGrokPrompt reports a Grok prompt marker whose relay is proven to
-// run. The relay removes its marker when the prompt closes, so the marker
-// still counts after the wake stops holding for it by age. Like
+// retainedGrokPrompt reports a Grok prompt marker that is still on disk and
+// whose relay is not proven gone. Past the quiet hold the wake reads that
+// marker closed, but unknown is not a close: another pid namespace, no
+// recorded host, or an unreadable marker may still wait. A killed relay
+// leaves its marker; only a proven-gone host ends it here. Like
 // retainedPiDialog, this changes diagnosis, not the wake.
-func retainedGrokPrompt(entry wakeDialogEntry) bool {
+func retainedGrokPrompt(entry wakeDialogEntry, identityHarness string, now time.Time) bool {
 	var marker wakeDialogMarker
-	if entry.readErr != nil || json.Unmarshal(entry.raw, &marker) != nil ||
-		dialogHarnessName(marker.Harness) != harness.Grok || !dialogPromptMarker(marker) || marker.Host == nil {
+	if entry.readErr != nil || json.Unmarshal(entry.raw, &marker) != nil {
+		if dialogHarnessName(identityHarness) != harness.Grok || entry.info == nil {
+			return false
+		}
+		return now.Sub(entry.info.ModTime()) >= wakeDialogQuietHold
+	}
+	if dialogHarnessName(marker.Harness) != harness.Grok || !dialogPromptMarker(marker) {
 		return false
 	}
+	if marker.Host == nil {
+		return true
+	}
 	state, _ := launch.InspectHolder(*marker.Host)
-	return state == launch.LeaseValid
+	return state != launch.LeaseStale
 }
 
 // markerPromptID returns the waiting marker's validated lowercase RFC 4122
