@@ -498,13 +498,16 @@ func readCodexDialogTOML(path string, out any) error {
 	if err != nil {
 		return err
 	}
-	if err := toml.Unmarshal(raw, out); err != nil {
-		if strings.Contains(err.Error(), "cannot decode TOML") {
-			return errors.New("settings has a value of the wrong type")
-		}
+	decodeErr := toml.Unmarshal(raw, out)
+	if decodeErr == nil {
+		return nil
+	}
+	// The same bytes decode into a plain map only when the syntax is valid.
+	var plain map[string]any
+	if toml.Unmarshal(raw, &plain) != nil {
 		return errors.New("settings is not valid TOML")
 	}
-	return nil
+	return errors.New("settings has a value of the wrong type")
 }
 
 // codexHookEntry is one marked handler of the Codex hooks file, with the

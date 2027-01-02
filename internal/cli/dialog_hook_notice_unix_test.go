@@ -394,25 +394,31 @@ func TestDialogHookNoticeReadErrors(t *testing.T) {
 			t.Fatalf("requirements type notices = %+v, want %q", notices, want)
 		}
 	})
-	t.Run("codex config type error", func(t *testing.T) {
-		// Review finding: a Codex features type error exposed Go implementation details.
-		isolateDialogHookNotice(t)
-		installDialogHookForNoticeTest(t, "codex")
-		writeCodexDialogTrustForNoticeTest(t, "")
-		path := filepath.Join(os.Getenv("CODEX_HOME"), "config.toml")
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, append([]byte("features = 5\n"), raw...), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		notices := dialogHookNotices(dialogHookNoticeAgents("codex"))
-		want := fmt.Sprintf("codex dialog hook could not be checked: settings has a value of the wrong type. Fix %s, then run amq setup again.", path)
-		if len(notices) != 1 || notices[0].Message != want {
-			t.Fatalf("config type notices = %+v, want %q", notices, want)
-		}
-	})
+	for name, contents := range map[string]string{
+		"codex config type error": "features = 5\n",
+		// Review finding: valid TOML with a list of tables was reported as invalid TOML.
+		"codex config table list": "[[features]]\nhooks = true\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Review finding: a Codex features type error exposed Go implementation details.
+			isolateDialogHookNotice(t)
+			installDialogHookForNoticeTest(t, "codex")
+			writeCodexDialogTrustForNoticeTest(t, "")
+			path := filepath.Join(os.Getenv("CODEX_HOME"), "config.toml")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, append([]byte(contents), raw...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			notices := dialogHookNotices(dialogHookNoticeAgents("codex"))
+			want := fmt.Sprintf("codex dialog hook could not be checked: settings has a value of the wrong type. Fix %s, then run amq setup again.", path)
+			if len(notices) != 1 || notices[0].Message != want {
+				t.Fatalf("config type notices = %+v, want %q", notices, want)
+			}
+		})
+	}
 	t.Run("codex config parse error", func(t *testing.T) {
 		// Review finding: a Codex config parse error needs a plain reason and must not advise deleting all Codex settings.
 		isolateDialogHookNotice(t)
