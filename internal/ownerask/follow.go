@@ -36,7 +36,7 @@ func (r Result) FollowResults() []thread.Follow {
 }
 
 func (r *Result) refreshFollows() {
-	r.FollowControls, r.FollowCoverage = checkedFollowControls(r.roots, r.Entries, r.Skipped, r.reduction)
+	r.FollowControls, r.FollowCoverage = checkedFollowControls(r.roots, r.Entries, r.Skipped)
 	r.Follows = thread.Follows(r.reduction, r.Entries, r.FollowControls, r.FollowCoverage)
 }
 
@@ -104,14 +104,14 @@ func SubjectPromises(scope thread.ScanRoot, me string, scan thread.ScanResult, s
 		}
 		entries = append(entries, entry)
 	}
-	controls, coverage := checkedFollowControls([]thread.ScanRoot{scope}, entries, skipped, reduction)
+	controls, coverage := checkedFollowControls([]thread.ScanRoot{scope}, entries, skipped)
 	return thread.Follows(reduction, entries, controls, coverage)
 }
 
 // checkedFollowControls re-reads only control copies. The joined scan entry
 // proves which copies exist; the direct reads prove that their decisive
 // headers agree and that the writer owns a readable sent copy.
-func checkedFollowControls(roots []thread.ScanRoot, entries []thread.Entry, skipped []thread.Skipped, reduction *thread.Reduction) (map[string]thread.FollowControl, thread.FollowCoverage) {
+func checkedFollowControls(roots []thread.ScanRoot, entries []thread.Entry, skipped []thread.Skipped) (map[string]thread.FollowControl, thread.FollowCoverage) {
 	coverage := followCoverage(roots, skipped)
 	controls := make(map[string]thread.FollowControl)
 	followIDs := map[string]bool{}
@@ -125,7 +125,7 @@ func checkedFollowControls(roots []thread.ScanRoot, entries []thread.Entry, skip
 			continue
 		}
 		control := thread.FollowControl{Entry: entry, Proof: thread.ProofOK}
-		writer := thread.FollowWriterSentMailbox(entry, reduction)
+		writer := thread.FollowWriterSentMailbox(entry)
 		baseline := entry
 		baseline.Occurrences = nil
 		ownSentRead := false
@@ -169,6 +169,9 @@ func checkedFollowControls(roots []thread.ScanRoot, entries []thread.Entry, skip
 
 func followCoverage(roots []thread.ScanRoot, skipped []thread.Skipped) thread.FollowCoverage {
 	coverage := thread.FollowCoverage{}
+	// The base root contains the session roots: the deepest root owns a path.
+	roots = slices.Clone(roots)
+	slices.SortFunc(roots, func(a, b thread.ScanRoot) int { return len(b.Root) - len(a.Root) })
 	for _, gap := range skipped {
 		matched := false
 		for _, root := range roots {
