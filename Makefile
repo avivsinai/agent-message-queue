@@ -1,4 +1,4 @@
-.PHONY: build test fmt fmt-check vet lint check ci smoke contract-check check-skills check-docs-cli check-docs-links docs-cli hook-env-check mod-tidy-check check-board-page check-public-source handoff-check check-handoff
+.PHONY: build test fmt fmt-check vet lint check ci smoke contract-check check-skills check-docs-cli check-docs-links docs-cli hook-env-check mod-tidy-check check-board-page check-public-source handoff-check check-handoff check-owner-notify
 
 GO_FILES := $(shell find . -name '*.go' -not -path './vendor/*' -not -path './.worktrees/*' -not -path './.agent-mail/*' -not -path './.git/*')
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
@@ -86,7 +86,7 @@ smoke:
 
 # All static gates. The pre-push hook runs check-public-source and fmt-check,
 # and CI runs the rest on each pull request.
-check: check-public-source check-skills check-docs-cli check-docs-links check-board-page check-handoff mod-tidy-check fmt-check vet lint
+check: check-public-source check-skills check-docs-cli check-docs-links check-board-page check-handoff check-owner-notify mod-tidy-check fmt-check vet lint
 
 ci: check test smoke contract-check hook-env-check
 
@@ -100,6 +100,9 @@ check-public-source:
 
 check-handoff:
 	@python3 scripts/test_handoff_check.py
+
+check-owner-notify:
+	@python3 -m unittest scripts/test_owner_notify.py
 
 mod-tidy-check:
 	@go mod tidy -diff

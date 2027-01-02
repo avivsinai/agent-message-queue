@@ -72,8 +72,8 @@ Install AMQ skills so your coding agents know the commands and role rules:
   declarations for board team views.
 - [Owner notifications](../cmd/amq-push/README.md) — subscribe a browser or
   phone to waiting owner request counts.
-- [Outside channels](owner-channels.md) — show waiting owner request counts in
-  a menu bar or push app without answering them.
+- [Outside channels](owner-channels.md) — show waiting owner request counts and
+  followed results in a menu bar, chat, or ntfy without answering them.
 - [Owner instruction evidence](owner-instructions.md) — native terminal
   capture, immutable provenance, lifecycle, and retention.
 
