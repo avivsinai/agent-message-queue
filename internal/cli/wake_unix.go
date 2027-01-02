@@ -2018,9 +2018,12 @@ var wakeUsageNotes = []string{
 	"Input deferral (default on): wake samples terminal input only after",
 	"  a message is pending, then waits for a short quiet window.",
 	"  With --input-guard (off by default), a macOS built-in raw or paste wake",
-	"  types at once when nothing was read since its own write or the last",
-	"  Claude submit; later reads hold until --input-stale-for (default 30s,",
-	"  0 never), and the wake samples the terminal every 2s between arrivals.",
+	"  types at once when nothing was read since its own write. Later reads",
+	"  hold until --input-stale-for (default 30s, 0 never), with at least",
+	"  5m for hook doorbells. A 1-2 byte key arrival 2s or more after the",
+	"  last submit can hold a draft for 5m. Without a submit stamp, reads keep",
+	"  ordinary release.",
+	"  The wake samples the terminal every 2s between arrivals.",
 	"  Collision reduction only: it cannot detect permission/approval dialogs.",
 	"  A pause longer than --input-quiet-for can still inject while a prompt",
 	"  is being composed. If input remains active through --input-max-hold,",
@@ -2255,6 +2258,9 @@ func runWakeWithLoop(args []string, loop wakeLoopFunc) (returnErr error) {
 	if err := s.loadStartupSettings(); err != nil {
 		return err
 	}
+	if s.inputGuard != nil {
+		defer func() { returnErr = errors.Join(returnErr, s.inputGuard.Close()) }()
+	}
 	if s.currentWake.Lock.ControlSocket != "" {
 		s.healthRequests = make(chan wakeHealthRequest)
 		controlCleanup, stop, markStopped, controlErr := startWakeControlListenerInDirWithRestart(
@@ -2298,7 +2304,7 @@ func runWakeWithLoop(args []string, loop wakeLoopFunc) (returnErr error) {
 	}
 
 	defer func() {
-		_ = setWakeDoorbellStatusInDir(s.activeAgentDir, s.me, false, 0)
+		_ = setWakeDoorbellStatusInDir(s.activeAgentDir, s.me, false, 0, "", "")
 	}()
 	s.recordStartupSelfUpgrade(&cfg)
 	return loop(cfg)
@@ -2766,8 +2772,9 @@ func (s *wakeStart) loadStartupSettings() error {
 	if err != nil {
 		return err
 	}
-	s.inputGuard = s.newInputGuard()
+	s.inputGuard = s.newInputGuard(startupSettings.settings.inputGuard)
 	startupSettings.applied.inputGuard = s.inputGuard.status(startupSettings.settings)
+	startupSettings.applied.draftSensorOff = startupSettings.settings.inputGuard && s.inputGuard.draftSensorFailed()
 	startupSettings.applied.attended = startupSettings.settings.attended
 	startupSettings.applied.doorbell = wakeDoorbellChannel(startupSettings.settings, &wakeConfig{
 		me:         s.me,
@@ -2875,7 +2882,7 @@ func (s *wakeStart) prepareNotifier() error {
 	); err != nil {
 		return fmt.Errorf("record wake notifier status: %w", err)
 	}
-	if err := setWakeDoorbellStatusInDir(s.activeAgentDir, s.me, false, 0); err != nil {
+	if err := setWakeDoorbellStatusInDir(s.activeAgentDir, s.me, false, 0, "", ""); err != nil {
 		return fmt.Errorf("clear wake doorbell status: %w", err)
 	}
 	if s.initialNotifierStatus == wakeInjectorUnsupportedStatus {
@@ -2979,8 +2986,8 @@ func (s *wakeStart) newLoopConfig() wakeConfig {
 		recordNotifierStatus: func(status, mode, reason string) error {
 			return setWakeNotifierStatusInDir(activeAgentDir, me, status, mode, reason)
 		},
-		recordDoorbellStatus: func(parked bool, attempts uint) error {
-			return setWakeDoorbellStatusInDir(activeAgentDir, me, parked, attempts)
+		recordDoorbellStatus: func(parked bool, attempts uint, inputHold, inputHoldUntil string) error {
+			return setWakeDoorbellStatusInDir(activeAgentDir, me, parked, attempts, inputHold, inputHoldUntil)
 		},
 		settingsSource:          wakeSettingsSourceInDir(activeAgentDir, currentWake, startupSettings.seed),
 		dialogHoldReason:        wakeDialogHoldReasonInDir(activeAgentDir),
@@ -3005,6 +3012,7 @@ func (s *wakeStart) newLoopConfig() wakeConfig {
 		},
 		onPrepared: s.onPrepared,
 	}
+	cfg.reportedDraftSensorOff = startupSettings.applied.draftSensorOff
 	if startupSettings.unseeded == nil && s.pendingStartupSettingsApplied == nil {
 		cfg.applyPublishedChannel(startupSettings.applied.doorbell)
 	}

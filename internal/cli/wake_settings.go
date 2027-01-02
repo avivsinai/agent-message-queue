@@ -179,9 +179,9 @@ var wakeSettingDefs = []wakeSettingDef{
 		func(s *wakeSettings) any { return &s.deferWhileInput }},
 	{"hook_doorbell", "hook-doorbell", "Let the harness's own background hook ring this seat; the wake types only when no hook waits",
 		func(s *wakeSettings) any { return &s.hookDoorbell }},
-	{"input_guard", "input-guard", "Type the doorbell only into a terminal that read no input since the wake's own write or the last submit (macOS, built-in typing); off uses the quiet window",
+	{"input_guard", "input-guard", "Type the doorbell only into a terminal that read no input since the wake's own write (macOS, built-in typing). Off uses the quiet window",
 		func(s *wakeSettings) any { return &s.inputGuard }},
-	{"input_stale_for", "input-stale-for", "Type a full doorbell after this long without another read on a guarded terminal (0 = never; at least 5m with the hook doorbell)",
+	{"input_stale_for", "input-stale-for", "Type a full doorbell after this long without another read on a guarded terminal (0 = never, at least 5m for a likely draft or hook doorbell)",
 		func(s *wakeSettings) any { return &s.inputStaleFor }},
 	{"input_quiet_for", "input-quiet-for", "Quiet window before deferred injection (advisory only on Linux; tty atime granularity is ~8s)",
 		func(s *wakeSettings) any { return &s.inputQuietFor }},
@@ -720,6 +720,7 @@ type wakeSettingsAppliedStatus struct {
 	heldSession     string
 	doorbell        wakeChannel
 	inputGuard      string
+	draftSensorOff  bool
 	attended        bool
 	status          string
 	digest          string
@@ -849,7 +850,11 @@ func (cfg *wakeConfig) reloadSettings() bool {
 	agentChanged := agentRead && !agent.same(cfg.settingsObserved)
 	machineChanged := machineRead && !machine.same(cfg.machineSettingsObserved)
 	if !agentChanged && !machineChanged {
-		if status := cfg.inputGuard.status(cfg.settings); cfg.inputGuard != nil && cfg.settingsObserved.seen && status != cfg.reportedInputGuard && (!cfg.settingsUnseeded || cfg.settingsObserved.exists) {
+		status := cfg.inputGuard.status(cfg.settings)
+		sensorOff := cfg.settings.inputGuard && cfg.inputGuard.draftSensorFailed()
+		if cfg.inputGuard != nil && cfg.settingsObserved.seen &&
+			(status != cfg.reportedInputGuard || sensorOff != cfg.reportedDraftSensorOff) &&
+			(!cfg.settingsUnseeded || cfg.settingsObserved.exists) {
 			noteWakeSettingsApplied(cfg, cfg.settingsLayers.appliedStatus(cfg.settingsObserved, cfg.machineSettingsObserved))
 		}
 		return false
@@ -943,7 +948,11 @@ func (cfg *wakeConfig) reloadSettings() bool {
 			// is the owner's own input and stays (oneSubmit).
 			clearWakeInputState(cfg)
 		}
+		inputGuardWasEnabled := cfg.settings.inputGuard
 		cfg.settings = next
+		if !next.inputGuard && inputGuardWasEnabled && cfg.inputGuard != nil {
+			_ = cfg.inputGuard.Close()
+		}
 		var files []string
 		if agentTaken {
 			files = append(files, wakeSettingsFileName)
@@ -982,7 +991,9 @@ func noteWakeSettingsApplied(cfg *wakeConfig, status wakeSettingsAppliedStatus) 
 	status.heldHookPending = len(cfg.heldHookSubmitted) > 0
 	status.heldSession = cfg.heldHookSession
 	status.inputGuard = cfg.inputGuard.status(cfg.settings)
+	status.draftSensorOff = cfg.settings.inputGuard && cfg.inputGuard.draftSensorFailed()
 	cfg.reportedInputGuard = status.inputGuard
+	cfg.reportedDraftSensorOff = status.draftSensorOff
 	status.attended = cfg.settings.attended
 	status.doorbell = wakeDoorbellChannel(cfg.settings, cfg)
 	pending := status

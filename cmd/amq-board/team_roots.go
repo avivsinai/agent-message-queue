@@ -232,7 +232,7 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 	if updated {
 		action = "Updated"
 	}
-	_, err = fmt.Fprintf(stdout, "%s team repository %s at %s. Lead model: %s\n", action, repository.Name, repository.ProjectRoot, repository.LeadModel())
+	_, err = fmt.Fprintf(stdout, "%s team repository %s at %s. Lead model: %s\n", action, repository.Name, repository.ProjectRoot, board.MergedNewTeamLeadModel(nil, repository))
 	return err
 }
 

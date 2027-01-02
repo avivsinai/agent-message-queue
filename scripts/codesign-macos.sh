@@ -52,8 +52,14 @@ if [[ -n "${AMQ_MACOS_TEAM_ID:-}" ]]; then
   : "${AMQ_NOTARY_KEY_ID:?AMQ_NOTARY_KEY_ID must be set with AMQ_MACOS_TEAM_ID}"
   : "${AMQ_NOTARY_ISSUER_ID:?AMQ_NOTARY_ISSUER_ID must be set with AMQ_MACOS_TEAM_ID}"
 
+  if [[ ! -e "$AMQ_MACOS_KEYCHAIN" ]]; then
+    echo "error: keychain not found: $AMQ_MACOS_KEYCHAIN" >&2
+    exit 1
+  fi
+
   work_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/amq-notary.XXXXXX")"
-  trap 'rm -rf "$work_dir"' EXIT
+  codesign_lock=""
+  trap 'if [[ -n "$codesign_lock" ]]; then rmdir "$codesign_lock" 2>/dev/null || true; fi; rm -rf "$work_dir"' EXIT
 
   # Notarization requires the hardened runtime, and the hardened runtime
   # refuses Apple Events unless this entitlement is present. AMQ sends them
@@ -63,6 +69,19 @@ if [[ -n "${AMQ_MACOS_TEAM_ID:-}" ]]; then
   # osascript.
   write_apple_events_entitlements "$work_dir/entitlements.plist"
 
+  # Serialize keychain access and Apple timestamp requests across parallel
+  # GoReleaser post-build hooks while letting notarytool submit --wait run
+  # concurrently.
+  lock_path="${AMQ_MACOS_KEYCHAIN}.lock"
+  lock_deadline=$((SECONDS + 600))
+  while ! mkdir "$lock_path" 2>/dev/null; do
+    if (( SECONDS >= lock_deadline )); then
+      echo "error: timed out waiting for codesign lock: $lock_path" >&2
+      exit 1
+    fi
+    sleep 0.1
+  done
+  codesign_lock="$lock_path"
   codesign \
     --force \
     --options runtime \
@@ -72,6 +91,8 @@ if [[ -n "${AMQ_MACOS_TEAM_ID:-}" ]]; then
     --sign "$AMQ_MACOS_SIGN_IDENTITY" \
     --identifier "$identifier" \
     "$binary_path"
+  rmdir "$codesign_lock"
+  codesign_lock=""
 
   team_id="$(codesign -dv "$binary_path" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
   if [[ "$team_id" != "$AMQ_MACOS_TEAM_ID" ]]; then

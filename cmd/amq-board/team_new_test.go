@@ -863,7 +863,7 @@ func TestTeamNewDefaultsUseOriginalMergedLead(t *testing.T) {
 	// the original choice, and one coder like the lead.
 	request := func(configured []board.TeamRepository, repository board.TeamRepository) []board.TeamCreateSeat {
 		t.Helper()
-		got, err := teamNewRequest(teamNewOptions{coders: -1, leadModel: board.MergedNewTeamLeadModel(configured, repository)}, teamDefaults{}, false, repository)
+		got, err := teamNewRequest(teamNewOptions{coders: -1, roots: configured}, teamDefaults{}, false, repository)
 		if err != nil {
 			t.Fatal(err)
 		}
