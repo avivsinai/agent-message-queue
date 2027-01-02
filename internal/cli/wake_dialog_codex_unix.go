@@ -417,6 +417,7 @@ func checkCodexDialogHook() (doctorCheck, bool) {
 	entries, err := readCodexHookEntries(path)
 	if err != nil {
 		check.Message = fmt.Sprintf("read %s: %v", path, err)
+		check.dialogHookReadErr = fmt.Errorf("read %s: %w", path, err)
 		return check, true
 	}
 	remedy := "remedy: amq wake install-dialog-hook --harness codex"

@@ -27,5 +27,8 @@ func dialogHookStatus(harness string) (string, bool, error) {
 		"cursor": checkCursorDialogHook,
 	}
 	check, present := checks[harness]()
+	if present && check.dialogHookReadErr != nil {
+		return settings, false, check.dialogHookReadErr
+	}
 	return settings, present && check.dialogHookNeedsInstall, nil
 }

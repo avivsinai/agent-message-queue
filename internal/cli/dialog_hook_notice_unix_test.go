@@ -5,6 +5,7 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,6 +24,9 @@ func isolateDialogHookNotice(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "claude"))
 	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
+	previousRequirements := codexRequirementsPath
+	codexRequirementsPath = filepath.Join(home, "requirements.toml")
+	t.Cleanup(func() { codexRequirementsPath = previousRequirements })
 	fakeClaudeOnPath(t, "2.1.310")
 }
 
@@ -60,6 +64,32 @@ func installDialogHookAtForNoticeTest(t *testing.T, harness, bin string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func dialogHookNoticeSettingsPath(t *testing.T, harness string) string {
+	t.Helper()
+	dir, err := dialogHarnessHomeDir(harness)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	name := "hooks.json"
+	if harness == "claude" {
+		name = "settings.json"
+	}
+	return filepath.Join(dir, name)
+}
+
+func assertDialogHookReadErrorNotice(t *testing.T, harness string) {
+	t.Helper()
+	before := snapshotLaunchTree(t, os.Getenv("HOME"))
+	notices := dialogHookNotices(dialogHookNoticeAgents(harness))
+	if len(notices) != 1 || notices[0].Harness != harness || !strings.Contains(notices[0].Message, "could not be checked") {
+		t.Fatalf("read-error notices = %+v", notices)
+	}
+	assertDialogHookHomeUnchanged(t, before)
 }
 
 func TestDialogHookNoticeRealStatus(t *testing.T) {
@@ -128,6 +158,103 @@ func TestDialogHookNoticeRealStatus(t *testing.T) {
 		before := snapshotLaunchTree(t, os.Getenv("HOME"))
 		if notices := dialogHookNotices(dialogHookNoticeAgents("codex")); len(notices) != 0 {
 			t.Fatalf("untrusted Codex notices = %+v", notices)
+		}
+		assertDialogHookHomeUnchanged(t, before)
+	})
+}
+
+func TestDialogHookNoticeReadErrors(t *testing.T) {
+	for _, harness := range []string{"claude", "codex", "cursor"} {
+		t.Run(harness+" malformed settings", func(t *testing.T) {
+			// Review finding: malformed settings looked like a verified installed hook.
+			isolateDialogHookNotice(t)
+			path := dialogHookNoticeSettingsPath(t, harness)
+			if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			assertDialogHookReadErrorNotice(t, harness)
+		})
+		t.Run(harness+" unreadable settings", func(t *testing.T) {
+			// Review finding: a settings read failure produced no notice.
+			if os.Geteuid() == 0 {
+				t.Skip("root ignores filesystem permission denials")
+			}
+			isolateDialogHookNotice(t)
+			path := dialogHookNoticeSettingsPath(t, harness)
+			if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before := snapshotLaunchTree(t, os.Getenv("HOME"))
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+			notices := dialogHookNotices(dialogHookNoticeAgents(harness))
+			if len(notices) != 1 || notices[0].Harness != harness || !strings.Contains(notices[0].Message, "could not be checked") {
+				t.Fatalf("read-error notices = %+v", notices)
+			}
+			if err := os.Chmod(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			assertDialogHookHomeUnchanged(t, before)
+		})
+	}
+	t.Run("disabled claude stays quiet", func(t *testing.T) {
+		// Review finding: read-error reporting must not turn an intentionally disabled Claude hook into an error.
+		isolateDialogHookNotice(t)
+		installDialogHookForNoticeTest(t, "claude")
+		path := claude.SettingsPath(os.Getenv("HOME"))
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var settings map[string]any
+		if err := json.Unmarshal(raw, &settings); err != nil {
+			t.Fatal(err)
+		}
+		settings["disableAllHooks"] = true
+		raw, err = json.Marshal(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if check := dialogguard.CheckClaudeAt(path, dialogguard.ClaudeVersion{}, false); check.State != dialogguard.Disabled {
+			t.Fatalf("Claude fixture state = %q, want %q", check.State, dialogguard.Disabled)
+		}
+		before := snapshotLaunchTree(t, os.Getenv("HOME"))
+		if notices := dialogHookNotices(dialogHookNoticeAgents("claude")); len(notices) != 0 {
+			t.Fatalf("disabled Claude notices = %+v", notices)
+		}
+		assertDialogHookHomeUnchanged(t, before)
+	})
+	t.Run("disabled codex stays quiet", func(t *testing.T) {
+		// Review finding: read-error reporting must not turn a Codex hook disabled in /hooks into an error.
+		isolateDialogHookNotice(t)
+		installDialogHookForNoticeTest(t, "codex")
+		path := filepath.Join(os.Getenv("CODEX_HOME"), "hooks.json")
+		entries, err := readCodexHookEntries(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var config strings.Builder
+		for event, handlers := range entries {
+			entry := handlers[0]
+			fmt.Fprintf(&config, "[hooks.state.%q]\ntrusted_hash = %q\n", entry.key(path, event), entry.hash(event))
+			if event == "Stop" {
+				config.WriteString("enabled = false\n")
+			}
+		}
+		if err := os.WriteFile(filepath.Join(os.Getenv("CODEX_HOME"), "config.toml"), []byte(config.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if check, present := checkCodexDialogHook(); !present || !strings.Contains(check.Message, "disabled") {
+			t.Fatalf("Codex fixture is not disabled: %+v, %t", check, present)
+		}
+		before := snapshotLaunchTree(t, os.Getenv("HOME"))
+		if notices := dialogHookNotices(dialogHookNoticeAgents("codex")); len(notices) != 0 {
+			t.Fatalf("disabled Codex notices = %+v", notices)
 		}
 		assertDialogHookHomeUnchanged(t, before)
 	})
