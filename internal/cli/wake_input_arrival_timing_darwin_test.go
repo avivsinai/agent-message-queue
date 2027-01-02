@@ -94,16 +94,29 @@ func TestWakeDraftSensorKeyAfterSubmitUnknownRead(t *testing.T) {
 	}
 }
 
-// Review finding: Enter followed by real typing in the same second must hold the new draft.
-func TestWakeDraftSensorEnterThenTypingSameSecond(t *testing.T) {
+// Review finding: a key 100 ms after submit was still held as a draft during a short wake-thread stall.
+func TestWakeDraftSensorKeyWithinSubmitGraceUsesReadRelease(t *testing.T) {
+	h := newInjectedDraftSensor(t)
+	base := h.now.Truncate(time.Second)
+	h.submitAt = base.Add(200 * time.Millisecond)
+	h.cfg.inputGuard.recordInputArrival(1, base.Add(300*time.Millisecond))
+	h.lastRead = base.Add(500 * time.Millisecond)
+	h.now = base.Add(900 * time.Millisecond)
+	h.expectRelease(h.lastRead.Add(30 * time.Second))
+}
+
+// Review finding: typing that continues past the submit grace must hold the new draft.
+func TestWakeDraftSensorTypingAfterSubmitGraceHolds(t *testing.T) {
 	h := newInjectedDraftSensor(t)
 	base := h.now.Truncate(time.Second)
 	h.cfg.inputGuard.recordInputArrival(1, base.Add(100*time.Millisecond)) // Enter
 	h.submitAt = base.Add(200 * time.Millisecond)
-	h.cfg.inputGuard.recordInputArrival(1, base.Add(400*time.Millisecond)) // new key
-	h.lastRead = base.Add(400 * time.Millisecond)
-	h.now = base.Add(900 * time.Millisecond)
-	h.expectRelease(base.Add(400 * time.Millisecond).Add(hookStaleReleaseTime))
+	h.cfg.inputGuard.recordInputArrival(1, base.Add(400*time.Millisecond))
+	lastKey := base.Add(2500 * time.Millisecond)
+	h.cfg.inputGuard.recordInputArrival(1, lastKey)
+	h.lastRead = lastKey
+	h.now = base.Add(3 * time.Second)
+	h.expectRelease(lastKey.Add(hookStaleReleaseTime))
 }
 
 func probeHeld3343(t *testing.T) (*wakeHoldHarness, time.Time, *time.Duration, *int, *error) {
@@ -194,6 +207,26 @@ func TestWakeDraftSensorSubmitSampleFailureRetriesRetime(t *testing.T) {
 	h.cfg.observeArmedInput()
 	if got, want := h.deadline(), submitted.Add(30*time.Second); !got.Equal(want) {
 		t.Fatalf("deadline after successful retry = %s, want %s", got, want)
+	}
+}
+
+// Review finding: a future terminal read during submit retiming could stretch the hold past its first observation.
+func TestWakeDraftSensorRetimeFutureReadUsesFirstObservation(t *testing.T) {
+	h, t0, off, _, _ := probeHeld3343(t)
+	submitted := t0.Add(160 * time.Second)
+	h.cfg.inputGuard.submitTime = func() time.Time { return submitted }
+	*off = 160 * time.Second
+	h.cfg.inputGuard.sample = func() (ttyInputState, error) {
+		return ttyInputState{hasLastRead: true, lastRead: t0.Add(400 * time.Second)}, nil
+	}
+	h.now = t0.Add(162 * time.Second)
+	h.cfg.observeArmedInput()
+	want := h.now.Add(30 * time.Second)
+	if got := h.cfg.inputGuard.staleAt; !got.Equal(want) {
+		t.Fatalf("future-read hold = %s, want first observation release %s", got.Sub(t0), want.Sub(t0))
+	}
+	if got := h.deadline(); !got.Equal(want) {
+		t.Fatalf("future-read deadline = %s, want %s", got.Sub(t0), want.Sub(t0))
 	}
 }
 

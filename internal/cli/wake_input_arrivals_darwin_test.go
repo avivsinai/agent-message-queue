@@ -250,6 +250,8 @@ func TestWakeDraftSensorWithoutSubmitUsesInputStaleFor(t *testing.T) {
 // Review finding: a key seen before watcher exit kept a five-minute hold after the sensor died.
 func TestWakeDraftSensorOffUsesInputStaleFor(t *testing.T) {
 	h := newInjectedDraftSensor(t)
+	h.submitAt = h.now.Add(-2 * time.Second)
+	h.lastRead = h.now
 	h.cfg.inputGuard.recordInputArrival(1, h.now)
 	h.cfg.inputGuard.draftSensorRunning.Store(false)
 	h.now = h.lastRead

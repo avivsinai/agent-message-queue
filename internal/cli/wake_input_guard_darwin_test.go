@@ -1088,6 +1088,9 @@ func TestWakeTypesCleanAndStaleDoorbells(t *testing.T) {
 			releaseAfter := 30 * time.Second
 			if stale {
 				readKeysForTest(read, "draft")
+				submittedAt := time.Now().Add(-10 * time.Second)
+				h.cfg.inputGuard.lastSubmit = submittedAt
+				h.cfg.inputGuard.submitTime = func() time.Time { return submittedAt }
 				h.cfg.inputGuard.lastKeyAt.Store(time.Now().UnixNano())
 				h.advance(30 * time.Second)
 				releaseAfter = hookStaleReleaseTime

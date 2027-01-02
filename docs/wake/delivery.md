@@ -403,8 +403,10 @@ submit hook for items it delivers from a queue, so a draft typed before such
 a delivery is older than the stamp. On Darwin, a kqueue sensor watches the
 terminal without reading bytes. Only an arrival of 1 or 2 bytes marks a
 possible key. On a seat with a submit hook, its time starts a five-minute
-draft hold when it is later than the last submit stamp. A typed-doorbell
-seat without a stamp keeps `input_stale_for`. A hook-doorbell seat keeps its
+draft hold when it is at least two seconds later than the last submit stamp.
+A key inside that two-second grace is treated as the submit Enter, so any
+draft whose last key is inside the grace gets only the ordinary read release.
+A typed-doorbell seat without a stamp keeps `input_stale_for`. A hook-doorbell seat keeps its
 five-minute minimum. The release is the later of the last key plus five
 minutes and the ordinary read release. Focus, mouse and
 query-answer reports use only the read wait and do not extend a draft hold.
