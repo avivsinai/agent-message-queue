@@ -62,11 +62,16 @@ type statuslineWindow struct {
 // statuslineInput mirrors only the documented Claude fields persisted by
 // the relay. No session text or account identity is persisted.
 type statuslineInput struct {
-	TranscriptPath string `json:"transcript_path"`
-	RateLimits     *struct {
-		FiveHour *statuslineWindowInput `json:"five_hour"`
-		SevenDay *statuslineWindowInput `json:"seven_day"`
-	} `json:"rate_limits"`
+	TranscriptPath string                     `json:"transcript_path"`
+	RateLimits     *statuslineRateLimitsInput `json:"rate_limits"`
+	// Only the presence of these two is read, and nothing of them is stored.
+	ContextWindow json.RawMessage `json:"context_window"`
+	PromptCache   json.RawMessage `json:"prompt_cache"`
+}
+
+type statuslineRateLimitsInput struct {
+	FiveHour *statuslineWindowInput `json:"five_hour"`
+	SevenDay *statuslineWindowInput `json:"seven_day"`
 }
 
 type statuslineWindowInput struct {
@@ -77,15 +82,8 @@ type statuslineWindowInput struct {
 // RecordClaudeStatusline persists one Claude status-line reading through
 // the AMQ user home. Input and storage errors require no status-line UI.
 func RecordClaudeStatusline(data []byte) error {
-	if len(data) > maxClaudeStatuslineIn {
-		return nil
-	}
-	var in statuslineInput
-	if json.Unmarshal(data, &in) != nil {
-		return nil
-	}
-	home, ok := claudeHomeFromTranscript(in.TranscriptPath)
-	if !ok || in.RateLimits == nil {
+	in, home, ok := claudeStatuslineDelivery(data)
+	if !ok {
 		return nil
 	}
 	root, err := amqhome.EnsureDir()
@@ -96,19 +94,47 @@ func RecordClaudeStatusline(data []byte) error {
 }
 
 func recordClaudeStatuslineAt(data []byte, now time.Time, root string) error {
-	if len(data) > maxClaudeStatuslineIn {
-		return nil
-	}
-	var in statuslineInput
-	if json.Unmarshal(data, &in) != nil {
-		return nil
-	}
-	home, ok := claudeHomeFromTranscript(in.TranscriptPath)
-	if !ok || in.RateLimits == nil {
+	in, home, ok := claudeStatuslineDelivery(data)
+	if !ok {
 		return nil
 	}
 	return recordClaudeStatuslineReading(in, home, now, root)
 }
+
+// claudeStatuslineDelivery accepts a status line that can prove what Claude
+// reported. Claude omits rate_limits both before the first API response and
+// for accounts without limit numbers, so a missing field is an empty delivery
+// only after a response; before it, the field is silence.
+func claudeStatuslineDelivery(data []byte) (statuslineInput, string, bool) {
+	var in statuslineInput
+	if len(data) > maxClaudeStatuslineIn || json.Unmarshal(data, &in) != nil {
+		return statuslineInput{}, "", false
+	}
+	home, ok := claudeHomeFromTranscript(in.TranscriptPath)
+	if !ok {
+		return statuslineInput{}, "", false
+	}
+	if in.RateLimits == nil {
+		if !in.hasAPIResponse() {
+			return statuslineInput{}, "", false
+		}
+		in.RateLimits = &statuslineRateLimitsInput{}
+	}
+	return in, home, true
+}
+
+// hasAPIResponse reads the two fields Claude fills only after the session's
+// first API response.
+func (in statuslineInput) hasAPIResponse() bool {
+	var window struct {
+		CurrentUsage json.RawMessage `json:"current_usage"`
+	}
+	// A context window of another shape proves nothing.
+	_ = json.Unmarshal(in.ContextWindow, &window)
+	return isJSONObject(window.CurrentUsage) || isJSONObject(in.PromptCache)
+}
+
+func isJSONObject(raw json.RawMessage) bool { return len(raw) > 0 && raw[0] == '{' }
 
 func recordClaudeStatuslineReading(in statuslineInput, home string, now time.Time, root string) error {
 	e, ok := statuslineReading(in, home, now)

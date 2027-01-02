@@ -55,15 +55,15 @@ func TestClaudeReportWithoutNumbersIsNamedForItsLoginOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	transcript := func(login string) string { return filepath.Join(home, "projects", "work", login+".jsonl") }
-	record := func(login, limits string) {
+	record := func(login, fields string) {
 		t.Helper()
-		if err := usagecache.RecordClaudeStatusline([]byte(fmt.Sprintf(`{"transcript_path":%q,"rate_limits":%s}`, transcript(login), limits))); err != nil {
+		if err := usagecache.RecordClaudeStatusline([]byte(fmt.Sprintf(`{"transcript_path":%q,%s}`, transcript(login), fields))); err != nil {
 			t.Fatal(err)
 		}
 	}
 	start := time.Now()
 	var sessions []usage.Session
-	for _, login := range []string{"empty", "invalid"} {
+	for _, login := range []string{"empty", "object", "invalid", "waiting"} {
 		sessions = append(sessions, usage.Session{Harness: usage.Claude, Provider: "anthropic", RemoteKey: login, FilePath: transcript(login),
 			IdentityMarks: []usage.IdentityMark{{RemoteKey: login, At: start.Add(-time.Hour)}}})
 	}
@@ -95,24 +95,32 @@ func TestClaudeReportWithoutNumbersIsNamedForItsLoginOnly(t *testing.T) {
 		return "", ""
 	}
 
-	record("invalid", `{"five_hour":{"used_percentage":150}}`)
-	record("empty", `{}`)
+	// Claude omits rate_limits for an account without limit numbers, and for
+	// every account until the session has its first API response.
+	const noNumbers = `"context_window":{"current_usage":{"input_tokens":1}}`
+	record("empty", noNumbers)
+	record("object", `"rate_limits":{}`)
+	record("invalid", `"rate_limits":{"five_hour":{"used_percentage":150}},`+noNumbers)
+	record("waiting", `"context_window":{"current_usage":null}`)
 	sentence := func(at time.Time) string {
 		return "Claude has reported for this account without 5-hour or weekly limit numbers since " + at.Format("Jan 2 15:04") + ". The status line is connected. Some Claude accounts report no numbers."
 	}
-	text, page := faces("empty", time.Now())
-	if text != page || text != sentence(start) && text != sentence(time.Now()) {
-		t.Errorf("text = %q, HTML = %q; want %q", text, page, sentence(start))
+	for _, login := range []string{"empty", "object"} {
+		if text, page := faces(login, time.Now()); text != page || text != sentence(start) && text != sentence(time.Now()) {
+			t.Errorf("%s: text = %q, HTML = %q; want %q", login, text, page, sentence(start))
+		}
 	}
-	if text, page := faces("invalid", time.Now()); text != wantClaudeNoWindowNumbers || page != wantClaudeNoWindowNumbers {
-		t.Errorf("login without a valid report: text = %q, HTML = %q; want %q", text, page, wantClaudeNoWindowNumbers)
+	for _, login := range []string{"invalid", "waiting"} {
+		if text, page := faces(login, time.Now()); text != wantClaudeNoWindowNumbers || page != wantClaudeNoWindowNumbers {
+			t.Errorf("%s: text = %q, HTML = %q; want %q", login, text, page, wantClaudeNoWindowNumbers)
+		}
 	}
 	if text, page := faces("empty", time.Now().Add(LimitsStaleAfter+time.Minute)); text != wantClaudeNoWindowNumbers || page != wantClaudeNoWindowNumbers {
 		t.Errorf("expired report: text = %q, HTML = %q; want %q", text, page, wantClaudeNoWindowNumbers)
 	}
 
-	record("empty", fmt.Sprintf(`{"five_hour":{"used_percentage":40,"resets_at":%d}}`, start.Add(time.Hour).Unix()))
-	record("empty", `{}`)
+	record("empty", fmt.Sprintf(`"rate_limits":{"five_hour":{"used_percentage":40,"resets_at":%d}}`, start.Add(time.Hour).Unix()))
+	record("empty", noNumbers)
 	if text, page := faces("empty", time.Now()); !strings.Contains(text, "5 h 60% left") || !strings.Contains(page, "5 h 60% left") {
 		t.Errorf("empty report hid a valid window: text = %q, HTML = %q", text, page)
 	}

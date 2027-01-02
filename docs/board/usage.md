@@ -129,8 +129,9 @@ left, reset time, reading age and, for a stream reading, `from Claude stream`.
 Each window keeps its own latest value, time, source and transcript.
 A five-hour update leaves the weekly reading intact. Without a reading, the
 account says that no 5-hour or weekly limits were reported. When its status
-line arrived in the last 15 minutes with neither window, the account instead
-says that Claude reported without limit numbers, and since when.
+line arrived in the last 15 minutes with neither window, after the session's
+first API response, the account instead says that Claude reported without
+limit numbers, and since when.
 Saved post-rejection resets still display separately. A turn mixing priced
 and unpriced responses marks its priced cost as a lower bound and does
 not claim the whole seat or fleet share.
