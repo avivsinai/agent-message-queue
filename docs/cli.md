@@ -2403,6 +2403,7 @@ Usage:
 
 List the open requests that wait on the owner (handle user) in the base root and every session.
 A reply or settlement in any session closes a request. An older request stays listed.
+The followed count and follows list contain only proved, unended follow results.
 Read-only: it never moves a message, writes a receipt, or reads a body.
 
 Options:
@@ -2426,8 +2427,9 @@ Usage:
   amq owner watch --json [--max-age <dur>] [--interval <dur>] [--recheck <dur>] [--heartbeat <dur>] [options]
 
 Print what amq owner list --json prints, then a line for each change: opened, changed or
-closed. It watches the owner's new and sent mail in each root, and computes the list after
-a change and every --recheck. A phone answer is written only to the requester's inbox, so
+closed, followed or heartbeat. It watches the owner's mail and live follow folders, then
+computes the list after a change and every --recheck. Followed lines carry proved results.
+A phone answer is written only to the requester's inbox, so
 it closes its request at the next recheck. A request that is no longer read because its
 root, a mail folder of it or its file could not be read is kept, not closed. When the list
 cannot be computed, it keeps the last list and marks it incomplete. It stops when its

@@ -5,15 +5,25 @@ const post = async (path, sub) => {
   if (!res.ok) throw new Error(await res.text());
 };
 
+function waitingTitle(v) {
+  const followed = v.followed || 0;
+  let title = followed && !v.partial && !v.count ? "" : v.partial && v.count === 0
+    ? "No known requests waiting. The list is incomplete."
+    : (v.partial ? "At least " : "") + (v.count === 1 ? "1 request waiting" : v.count + " requests waiting");
+  if (followed) {
+    title += (title ? (title.endsWith(".") ? " " : ". ") : "") + (followed === 1
+      ? "1 followed item has a result" : followed + " followed items have results");
+  }
+  return title;
+}
+
 async function refresh() {
   try {
     const res = await fetch("waiting");
     if (!res.ok) throw new Error();
     const v = await res.json();
-    $("title").textContent = v.partial && v.count === 0
-      ? "No known requests waiting. The list is incomplete."
-      : (v.partial ? "At least " : "") + (v.count === 1 ? "1 request waiting" : v.count + " requests waiting");
-    $("list").replaceChildren(...(v.details || []).map((text) => {
+    $("title").textContent = waitingTitle(v);
+    $("list").replaceChildren(...(v.details || []).concat(v.followed_details || []).map((text) => {
       const li = document.createElement("li");
       li.textContent = text;
       return li;

@@ -41,18 +41,25 @@ cold start: run `amq-board service restart`, or stop and start `amq-board serve`
 ## The lines
 
 The first line is the snapshot: what `amq owner list --json` prints, with
-`"event":"snapshot"` added. Each later line is `opened`, `changed`, `closed` or
-`heartbeat`, with the counts after it. Example lines, with made-up values:
+`"event":"snapshot"` added. Each later line is `opened`, `changed`, `closed`,
+`followed` or `heartbeat`, with the counts after it. Every line carries the
+current `followed` count and `follows` list. A `followed` line means that list
+changed; the other lines carry it so a channel does not need a second query.
+Example lines, with made-up values:
 
 ```json
-{"event":"snapshot","schema":"amq/owner-requests/v1","coverage":{"roots":1,"read":1,"complete":true,"max_age_seconds":1209600,"skipped":[],"unresolved_lineage":[],"ambiguous":[]},"open":0,"blocking":0,"older":0,"requests":[]}
-{"event":"opened","open":1,"blocking":1,"complete":true,"request":{"root_id":"v1:darwin:100000e:27732859","id":"2026-12-29T22-32-48.063Z_pid53047_de7d2ba7","kind":"question","from":{"project":"","session":"","handle":"builder"},"subject":"Keep the old retry table?","since":"2026-12-29T22:32:48.063358Z","blocking":true,"options":[{"label":"Keep it"},{"label":"Drop it"}],"recommended":"Keep it","older":false}}
-{"event":"closed","open":0,"blocking":0,"complete":true,"root_id":"v1:darwin:100000e:27732859","id":"2026-12-29T22-32-48.063Z_pid53047_de7d2ba7"}
-{"event":"heartbeat","open":0,"blocking":0,"complete":true,"at":"2026-12-29T22:33:50.053289083Z"}
+{"event":"snapshot","schema":"amq/owner-requests/v1","coverage":{"roots":1,"read":1,"complete":true,"max_age_seconds":1209600,"skipped":[],"unresolved_lineage":[],"ambiguous":[]},"open":0,"blocking":0,"older":0,"followed":0,"requests":[],"follows":[]}
+{"event":"opened","open":1,"blocking":1,"followed":0,"complete":true,"request":{"root_id":"v1:darwin:100000e:27732859","id":"2026-12-29T22-32-48.063Z_pid53047_de7d2ba7","kind":"question","from":{"project":"","session":"","handle":"builder"},"subject":"Keep the old retry table?","since":"2026-12-29T22:32:48.063358Z","blocking":true,"options":[{"label":"Keep it"},{"label":"Drop it"}],"recommended":"Keep it","older":false},"follows":[]}
+{"event":"closed","open":0,"blocking":0,"followed":0,"complete":true,"root_id":"v1:darwin:100000e:27732859","id":"2026-12-29T22-32-48.063Z_pid53047_de7d2ba7","follows":[]}
+{"event":"heartbeat","open":0,"blocking":0,"followed":0,"complete":true,"follows":[],"at":"2026-12-29T22:33:50.053289083Z"}
 ```
 
 - `open` is the number of requests that wait. `blocking` counts those that
-  block work. An older request counts in `open`, not in `blocking`.
+  block work. An older request counts in `open`, not in `blocking`. `followed`
+  counts proved follow results that are not ended. It is separate from `open`.
+  The `follows` list uses the same records as `amq owner follow list --json`,
+  but includes only `result` rows; `following`, `ended` and `cannot_tell` are
+  excluded.
 - The snapshot gives coverage in `coverage.complete`, each later line in
   `complete`. When it is `false`, AMQ could not read a root or a file, or could
   not tell which request a message belongs to. In the watch it is also `false`
@@ -67,11 +74,12 @@ The first line is the snapshot: what `amq owner list --json` prints, with
   must not repeat a notice keeps its own record of what it sent.
 - The watch stops when its output closes.
 
-## Follows are not requests
+## Follow results are not requests
 
-`amq owner follow` lists durable "tell me when done" records. They do not
-change `amq owner list`, `amq owner watch`, or the number of requests that
-wait on the owner. Follow a request with `amq owner follow <request-id>`;
+`amq owner follow` lists durable "tell me when done" records. Their proved
+results appear in `owner list` and `owner watch` as described above, but do
+not change the number of requests that wait on the owner. Follow a request
+with `amq owner follow <request-id>`;
 repeating the command while that follow is live returns the existing record.
 An agent can remember a promise made outside AMQ with
 `amq owner follow --subject "<promise>"` and sees it on every

@@ -1,8 +1,9 @@
 # Owner notifications
 
 `amq-push` is an optional Web Push companion for Linux and macOS. It watches
-the base queue and its sessions for new requests waiting on the owner. Nothing
-starts automatically. The companion never answers a request or changes mail.
+the base queue and its sessions for new requests waiting on the owner and for
+results of `amq owner follow` records. Nothing starts automatically. The
+companion never answers a request or changes mail.
 
 ## Set up the two private origins
 
@@ -46,11 +47,12 @@ In a private terminal, run `amq-push link --show-secret`. Open that address
 in a browser and choose **Turn on notifications**. On iPhone or iPad, add the
 page to the Home Screen first, then open it there. To stop receiving notices,
 choose **Turn off** on the same device.
-If requests are already waiting, turning on notifications sends one notice.
+If requests are already waiting or follow results are current, turning on
+notifications sends one notice for both kinds together.
 
 - `amq-push link` prints the origin with the secret withheld. Anyone with the
   full link and network access can see the page and register a device.
-- `amq-push status` shows the known requests, what the last scan could not
+- `amq-push status` shows the known requests and follow results, what the last scan could not
   read, and each registered browser with its ID and push service. If the
   companion gave up on a notice, the browser's row shows when (UTC) until
   a later delivery succeeds or the browser is removed. This works even
@@ -64,9 +66,10 @@ If requests are already waiting, turning on notifications sends one notice.
 
 ## Privacy and delivery
 
-By default the page, its data endpoint and the notification give only a count.
-To include subjects and sender handles on every subscribed device, including
-its lock screen, create a private file containing `true`.
+By default the page, its data endpoint and the notification give only request
+and follow-result counts. To include subjects and sender handles on every
+subscribed device, including its lock screen, create a private file containing
+`true`. Result details name the result message, never the promise body.
 
 ```sh
 (umask 077 && printf 'true\n' > ~/.amq/push/details)
@@ -76,26 +79,31 @@ Write `false` to switch back. Each scan reloads the file. A missing file
 disables details. A malformed or untrusted edit keeps the previous setting
 and logs a warning. Bodies and answers stay in AMQ.
 
-Every ten seconds the companion checks for new owner requests within the
-same age window as `amq owner list`. A slow push service does not delay the
-next scan. Each browser gets one signal for requests found together, with
-at most one send in progress per browser.
+Every ten seconds the companion checks for new owner requests and follow
+results within the same age window as `amq owner list`. A slow push service
+does not delay the next scan. Each browser gets one signal for requests and
+results found together, with at most one send in progress per browser.
 
-The companion saves the request IDs owed to each browser before sending.
-If delivery fails, it retries only that browser after 10 seconds, then doubles
-the pause up to one hour, for at most 20 attempts. A new request restarts the
-attempt count. Retries stop when none of the requests in the notice still
-wait or the subscription expires. Older notices without IDs stay due until
-delivery, the retry limit or an empty list. If the process stops between
-delivery and recording the result, that browser can get the signal again.
+The companion saves the request and follow IDs owed to each browser before
+sending. A result produces one notice per device while its follow remains
+unended; restarting the companion does not repeat a delivered result. If
+delivery fails, it retries only that browser after 10 seconds, then doubles
+the pause up to one hour, for at most 20 attempts. A new request or result
+restarts the attempt count. Retries stop when none of the requests or results
+in the notice remain current or the subscription expires. Older notices
+without IDs stay due until delivery, the retry limit or an empty list. If the
+process stops between delivery and recording the result, that browser can get
+the signal again.
 
 One message or mailbox folder that cannot be read, or a message that cannot be
-matched, does not stop the notices. The page and the notice then say "At least
+matched, does not stop request notices. The page and the notice then say "At least
 N requests waiting" for a positive count or "No known requests waiting. The
 list is incomplete." The log, once per change, and `amq-push status` give the
 number of such gaps, and `amq owner list --json` names them. A known request
-that the scan may have missed stays in the count. If the base queue itself is
-unavailable, notices pause and the page reports the count as unavailable.
+that the scan may have missed stays in the count. A partial scan keeps the
+last complete follow-result set: it neither sends a new follow notice nor
+forgets an existing one. If the base queue itself is unavailable, notices
+pause and the page reports the count as unavailable.
 Archiving a session with `amq session remove` clears its requests on the next
 scan.
 

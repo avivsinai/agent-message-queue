@@ -32,22 +32,25 @@ type server struct {
 
 	mu                          sync.Mutex
 	available, partial, details bool
-	count                       int
-	waiting                     []string
+	count, followed             int
+	waiting, results            []string
 }
 
 type view struct {
-	Count   int      `json:"count"`
-	Partial bool     `json:"partial,omitempty"` // more may wait than Count
-	Details []string `json:"details,omitempty"`
+	Count           int      `json:"count"`
+	Followed        int      `json:"followed,omitempty"`
+	Partial         bool     `json:"partial,omitempty"` // more may wait than Count
+	Details         []string `json:"details,omitempty"`
+	FollowedDetails []string `json:"followed_details,omitempty"`
 }
 
 func (s *server) view() (view, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	v := view{Count: s.count, Partial: s.partial}
+	v := view{Count: s.count, Followed: s.followed, Partial: s.partial}
 	if s.details {
 		v.Details = s.waiting
+		v.FollowedDetails = s.results
 	}
 	return v, s.available
 }
@@ -74,7 +77,7 @@ func (s *server) scan() (bool, error) {
 	d := s.store.snapshot()
 	unavailable := func(cause string) (bool, error) {
 		if cause != d.Problem {
-			if err := s.store.record(d.Pending, cause, nil); err != nil {
+			if err := s.store.record(d.Pending, d.Followed, cause, nil); err != nil {
 				return false, err
 			}
 		}
@@ -97,6 +100,7 @@ func (s *server) scan() (bool, error) {
 	for _, root := range roots {
 		rootOf[root.Session] = root.Root
 	}
+	var additionalSkipped []thread.Skipped
 	for _, held := range d.Pending {
 		for _, session := range held {
 			path := filepath.Join(s.root, session)
@@ -105,10 +109,11 @@ func (s *server) scan() (bool, error) {
 			}
 			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 				rootOf[session] = path
-				found.Skipped = append(found.Skipped, thread.Skipped{Path: path})
+				additionalSkipped = append(additionalSkipped, thread.Skipped{Path: path})
 			}
 		}
 	}
+	found = found.WithAdditionalSkipped(additionalSkipped)
 	unread := func(session string) bool {
 		return slices.ContainsFunc(found.Skipped, func(sk thread.Skipped) bool { return ownerask.NotRead(sk, rootOf[session]) })
 	}
@@ -147,8 +152,25 @@ func (s *server) scan() (bool, error) {
 		}
 	}
 	problem := gaps(found)
-	if d.Pending == nil || problem != d.Problem || !maps.EqualFunc(d.Pending, pending, slices.Equal[sessions]) {
-		if err := s.store.record(pending, problem, fresh); err != nil {
+	followed := d.Followed
+	if problem == "" {
+		followed = map[string]bool{}
+		for _, follow := range found.FollowResults() {
+			id := follow.Record.ID
+			followed[id] = true
+			if !d.Followed[id] {
+				fresh[id] = true
+			}
+		}
+	}
+	var results []string
+	for _, follow := range found.FollowResults() {
+		if followed[follow.Record.ID] && follow.Result != nil {
+			results = append(results, follow.Result.From+" — "+follow.Result.Subject)
+		}
+	}
+	if d.Pending == nil || problem != d.Problem || !maps.EqualFunc(d.Pending, pending, slices.Equal[sessions]) || !maps.Equal(d.Followed, followed) {
+		if err := s.store.record(pending, followed, problem, fresh); err != nil {
 			return false, err
 		}
 	}
@@ -157,7 +179,8 @@ func (s *server) scan() (bool, error) {
 		s.logged = problem
 	}
 	s.mu.Lock()
-	s.waiting, s.count, s.partial = waiting, len(pending), problem != ""
+	s.waiting, s.results = waiting, results
+	s.count, s.followed, s.partial = len(pending), len(followed), problem != ""
 	s.mu.Unlock()
 	return len(fresh) > 0, nil
 }

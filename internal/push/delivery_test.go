@@ -102,6 +102,16 @@ func restart(t *testing.T, s *server) *server {
 
 func mail(t *testing.T, root, agent string, at time.Time, h format.Header) string {
 	t.Helper()
+	return writeMail(t, root, agent, fsq.AgentInboxCur(root, agent), at, h)
+}
+
+func sentMail(t *testing.T, root, agent string, at time.Time, h format.Header) string {
+	t.Helper()
+	return writeMail(t, root, agent, fsq.AgentOutboxSent(root, agent), at, h)
+}
+
+func writeMail(t *testing.T, root, agent, dir string, at time.Time, h format.Header) string {
+	t.Helper()
 	if err := fsq.EnsureAgentDirs(root, agent); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +124,7 @@ func mail(t *testing.T, root, agent string, at time.Time, h format.Header) strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(fsq.AgentInboxCur(root, agent), id+".md"), raw, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, id+".md"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return id

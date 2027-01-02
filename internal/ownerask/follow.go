@@ -23,6 +23,18 @@ func (r Result) WithAdditionalSkipped(extra []thread.Skipped) Result {
 	return r
 }
 
+// FollowResults returns the proved results that have not been ended. A
+// partial or conflicting follow is never a result.
+func (r Result) FollowResults() []thread.Follow {
+	follows := make([]thread.Follow, 0)
+	for _, follow := range r.Follows {
+		if follow.State == thread.FollowResult {
+			follows = append(follows, follow)
+		}
+	}
+	return follows
+}
+
 func (r *Result) refreshFollows() {
 	r.FollowControls, r.FollowCoverage = checkedFollowControls(r.roots, r.Entries, r.Skipped, r.reduction)
 	r.Follows = thread.Follows(r.reduction, r.Entries, r.FollowControls, r.FollowCoverage)

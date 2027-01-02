@@ -17,6 +17,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // ownerWatchTestLine reads any line of amq owner watch: the snapshot adds
@@ -99,6 +100,32 @@ func TestOwnerWatchPrintsAnOpenedRequest(t *testing.T) {
 	id := sendOwnerWatchQuestion(t, payments, "Keep the old retry table?")
 	if line := next(); line.Event != "opened" || line.Request == nil || line.Request.ID != id || line.Request.Subject != "Keep the old retry table?" || line.Open != 1 || !line.Complete {
 		t.Fatalf("line = %+v", line)
+	}
+}
+
+func TestOwnerWatchPrintsAFollowedResultFromTheWriterOutbox(t *testing.T) {
+	payments := ownerListSession(t)
+	created := runOwnerFollowJSON(t, "follow", "--root", payments, "--me", "builder", "--subject", "Ship the fix", "--json")
+	followID := created["id"].(string)
+	rows := runOwnerFollowListJSON(t, payments, "builder")
+	next := startOwnerWatch(t, filepath.Dir(payments), 0, time.Hour, time.Hour)
+	if first := next(); first.Event != "snapshot" || first.Open != 0 || first.Followed != 0 || len(first.Follows) != 0 {
+		t.Fatalf("first line = %+v", first)
+	}
+	result := runSendJSONForTest(t, "--root", payments, "--me", "builder", "--to", "user", "--thread", rows[0].Record.Thread, "--kind", "status", "--notify", "passive", "--labels", "done", "--refs", followID, "--subject", "Fix shipped", "--body", "done", "--json")
+	if line := next(); line.Event != "followed" || line.Followed != 1 || len(line.Follows) != 1 || line.Follows[0].Result == nil || line.Follows[0].Result.ID != result["id"] {
+		t.Fatalf("line = %+v", line)
+	}
+}
+
+func TestOwnerWatchKeepsFollowsWhileCoverageIsIncomplete(t *testing.T) {
+	follows := []thread.Follow{{Record: thread.Entry{ID: "follow-1"}}}
+	lines, _, next := ownerWatchDiff(nil, follows, ownerRequestsResult{
+		Follows:  []thread.Follow{},
+		Coverage: ownerCoverage{Complete: false},
+	})
+	if len(lines) != 0 || len(next) != 1 || next[0].Record.ID != "follow-1" {
+		t.Fatalf("partial coverage emitted %v or forgot %v", lines, next)
 	}
 }
 
