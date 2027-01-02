@@ -59,7 +59,8 @@ jobs:
     if: needs.prepare.result == 'success' && needs.prepare.outputs.tag != ''
     runs-on: macos-latest
     # Each darwin binary is notarized in its build hook (up to 20 minutes per
-    # submission), and GoReleaser runs only a few hooks at a time.
+    # submission); --parallelism 12 runs notarization waves concurrently while
+    # keeping timeout-minutes generous for Notary Service slowdowns.
     timeout-minutes: 90
     permissions:
       contents: write
@@ -203,13 +204,43 @@ jobs:
           repositories: homebrew-tap,scoop-bucket
           permission-contents: write
 
+      - name: Configure parallel notarization and bound Go builds
+        id: parallel_notary
+        shell: bash
+        run: |
+          set -euo pipefail
+          active_codesign="${AMQ_CODESIGN_SCRIPT:-scripts/codesign-macos.sh}"
+          if [[ ! -f "$active_codesign" ]] || ! grep -q 'codesign_lock=' "$active_codesign"; then
+            echo "parallel_args=" >> "$GITHUB_OUTPUT"
+            echo "::notice::Active signing script ($active_codesign) lacks shared codesign lock; preserving default GoReleaser parallelism."
+            exit 0
+          fi
+          real_go="$(command -v go)"
+          wrapper_dir="$RUNNER_TEMP/amq-go-bin"
+          slot_dir="$RUNNER_TEMP/amq-go-build-slots"
+          mkdir -p "$wrapper_dir" "$slot_dir"
+          if [[ -f scripts/bounded-go.sh ]]; then
+            cp scripts/bounded-go.sh "$wrapper_dir/go"
+          else
+            git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+            git show "$GITHUB_SHA:scripts/bounded-go.sh" > "$wrapper_dir/go"
+          fi
+          chmod 755 "$wrapper_dir/go"
+          echo "$wrapper_dir" >> "$GITHUB_PATH"
+          {
+            echo "AMQ_REAL_GO=$real_go"
+            echo "AMQ_GO_BUILD_SLOT_DIR=$slot_dir"
+            echo "AMQ_GO_BUILD_SLOTS=$(sysctl -n hw.ncpu)"
+          } >> "$GITHUB_ENV"
+          echo "parallel_args=--parallelism 12" >> "$GITHUB_OUTPUT"
+
       - name: Release
         id: publish_release
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
           version: '~> v2'
-          args: release --clean ${{ steps.goreleaser_config.outputs.args }} --release-notes ${{ runner.temp }}/RELEASE_NOTES.md
+          args: release --clean ${{ steps.parallel_notary.outputs.parallel_args }} ${{ steps.goreleaser_config.outputs.args }} --release-notes ${{ runner.temp }}/RELEASE_NOTES.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ steps.tap-app.outputs.token || secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
