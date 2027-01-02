@@ -24,6 +24,7 @@ type workViewPage struct {
 }
 
 type workPlan struct {
+	Generation     uint64
 	StaleNote      string
 	Constraint     string
 	Stages         []workPlanStage
@@ -53,9 +54,10 @@ type workPlanMove struct {
 }
 
 func buildWorkViewPage(m Model, inboxLink bool) workViewPage {
+	plan := loadWorkPlan(m, m.GeneratedAt)
 	return workViewPage{
-		workPage: buildWorkPage(m, inboxLink),
-		Plan:     loadWorkPlan(m, m.GeneratedAt),
+		workPage: buildWorkPageWithPlan(m, inboxLink, plan),
+		Plan:     plan,
 	}
 }
 
@@ -91,6 +93,7 @@ func buildWorkPlan(m Model, world plan.World, computed plan.Plan, now time.Time)
 		links = workPlanItemLinks(m)
 	}
 	p := &workPlan{
+		Generation: world.Generation,
 		StaleNote:  clean(presented.StaleNote),
 		Constraint: clean(presented.Constraint),
 		OrderNote:  clean(presented.OrderNote),
@@ -187,8 +190,8 @@ type workPlanLink struct {
 }
 
 // workPlanItemLinks maps each Flow card's plan item ID (from planItemIDs) to
-// its exact open GitHub PR URL or Work stage anchor, omitting any ambiguous
-// match and never linking issues or closed items as pull requests.
+// its exact open GitHub PR URL, omitting any ambiguous match and never linking
+// issues, closed items, or the stage list already on screen as pull requests.
 func workPlanItemLinks(m Model) map[string]workPlanLink {
 	cards := planCards(m)
 	ids := planItemIDs(cards)
@@ -223,9 +226,6 @@ func workPlanItemLinks(m Model) map[string]workPlanLink {
 				record(itemID, workPlanLink{href: u, external: true})
 				continue
 			}
-		}
-		if stageHref := workPlanStageAnchor(c.Stage); stageHref != "" {
-			record(itemID, workPlanLink{href: stageHref})
 		}
 	}
 	return links

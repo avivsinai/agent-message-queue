@@ -135,7 +135,7 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 	}
 	for _, text := range []string{
 		`<b>8 cards are in work.</b> 1 more is blocked. 3 of these cards wait for you.`,
-		`Blocked<span class="work-count">1</span>`, `<p class="work-cause"><b>Waits for a card:</b> demo-3, ready.</p>`, `Backlog: 1 card</summary>`,
+		`Blocked<span class="work-count">1</span>`, `<p class="work-cause"><b>Waits for a card:</b> <a href="#work-card-task-queued">demo-3</a>, ready.</p>`, `Backlog: 1 card</summary>`,
 		`<p class="work-unread">The board could not read Beads: some cards may be missing, and the Beads cards here may be from an earlier read.</p>`,
 	} {
 		if !strings.Contains(html, text) {
@@ -143,7 +143,7 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 		}
 	}
 	ready := sourceBlock(t, html, `<section id="work-ready"`, `</ol>`)
-	for _, text := range []string{`<h3>demo-3</h3>`, `<b>worker</b> · <span>running</span>`, `<h3>demo-9</h3>`, `<p class="work-you">Waits for you · <a href="#inbox">Answer in Inbox</a></p>`} {
+	for _, text := range []string{`<h3>demo-3</h3>`, `<a class="work-agent-link" href="#team-list-`, `>worker</a></b> · <span>running</span>`, `<h3>demo-9</h3>`, `<p class="work-you">Waits for you</p>`, `<a class="work-card-action" href="#inbox">Answer in Inbox</a>`} {
 		if !strings.Contains(ready, text) {
 			t.Errorf("the Ready column does not show %q:\n%s", text, ready)
 		}
@@ -154,13 +154,13 @@ func TestFlowStagesFromSnapshot(t *testing.T) {
 		t.Errorf("the Ready column shows a time that the tracker does not record:\n%s", ready)
 	}
 	progress2 := sourceBlock(t, html, `<section id="work-in_progress"`, `</section>`)
-	for _, text := range []string{`<h3>demo-7</h3>`, `<p class="work-time">In progress 2 h</p>`, `<h3>demo-8</h3>`, `<p class="work-you">Waits for you · <a href="#inbox">Answer in Inbox</a></p>`} {
+	for _, text := range []string{`<h3>demo-7</h3>`, `<p class="work-time">In progress 2 h</p>`, `<h3>demo-8</h3>`, `<p class="work-you">Waits for you</p>`, `<a class="work-card-action" href="#inbox">Answer in Inbox</a>`} {
 		if !strings.Contains(progress2, text) {
 			t.Errorf("the In progress column does not show %q:\n%s", text, progress2)
 		}
 	}
 	review2 := sourceBlock(t, html, `<section id="work-in_review"`, `</section>`)
-	for _, text := range []string{`<p class="work-ref">PR #20 and 1 more</p>`, `<p class="work-time">PR open 3 d</p>`, `<p>Changes requested · CI red</p><p>PR #2: CI red</p>`, `<p class="work-you">Waits for you · <a href="#inbox">Answer in Inbox</a></p>`} {
+	for _, text := range []string{`<p class="work-ref">PR #20 and 1 more</p>`, `<p class="work-time">PR open 3 d</p>`, `<p>Changes requested · CI red</p><p>PR #2: CI red</p>`, `<p class="work-you">Waits for you</p>`, `<a class="work-card-action" href="#inbox">Answer in Inbox</a>`} {
 		if !strings.Contains(review2, text) {
 			t.Errorf("the In review column does not show %q:\n%s", text, review2)
 		}
