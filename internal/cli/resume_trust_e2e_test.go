@@ -60,16 +60,16 @@ func TestApprovedResumeTrustMatchesRealResumeDigest(t *testing.T) {
 	launchHostIdentity = launch.RequestHostIdentity
 	launchIsTerminal = func() bool { return false }
 
-	dryRun := func(args ...string) launch.ReconcileResult {
+	dryRun := func(args ...string) (launch.ReconcileResult, error) {
 		t.Helper()
-		stdout, _, _ := captureEnvOutput(t, func() error { return runLaunch(args) })
+		stdout, _, runErr := captureEnvOutput(t, func() error { return runLaunch(args) })
 		var result launch.ReconcileResult
 		if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.SemanticDigest == "" {
 			t.Fatalf("dry-run = %s, %v", stdout, err)
 		}
-		return result
+		return result, runErr
 	}
-	initial := dryRun("--session", "collab", "--dry-run", "--json")
+	initial, _ := dryRun("--session", "collab", "--dry-run", "--json")
 	if initial.Reason != "untrusted_config_digest" {
 		t.Fatalf("initial launch did not require trust: %+v", initial)
 	}
@@ -112,9 +112,9 @@ func TestApprovedResumeTrustMatchesRealResumeDigest(t *testing.T) {
 
 	markResumeTestConversationReady(t, fixture.project)
 	t.Setenv(sessionguard.ClaudeSessionEnv, "coordinator-agent")
-	resumed := dryRun("--session", "collab", "--resume-only", "--dry-run", "--json")
-	if resumed.SemanticDigest != initial.SemanticDigest || resumed.Reason == "untrusted_config_digest" {
-		t.Fatalf("unchanged resume = %+v, initial digest %s", resumed, initial.SemanticDigest)
+	resumed, resumeErr := dryRun("--session", "collab", "--resume-only", "--dry-run", "--json")
+	if resumeErr != nil || resumed.Outcome != "would_create" || resumed.Reason != "" || resumed.SemanticDigest != initial.SemanticDigest {
+		t.Fatalf("unchanged resume = %+v, error = %v, initial digest %s", resumed, resumeErr, initial.SemanticDigest)
 	}
 	if resumed.DeclarationDigest != expectedDeclarationDigest {
 		t.Fatalf("resume declaration digest = %q, want %q", resumed.DeclarationDigest, expectedDeclarationDigest)
@@ -126,7 +126,7 @@ func TestApprovedResumeTrustMatchesRealResumeDigest(t *testing.T) {
 	}
 	cfg.Agents[0].Command = append(cfg.Agents[0].Command, "--model", "changed")
 	writeResumeTestConfig(t, fixture.project, cfg)
-	changed := dryRun("--session", "collab", "--resume-only", "--dry-run", "--json")
+	changed, _ := dryRun("--session", "collab", "--resume-only", "--dry-run", "--json")
 	if changed.SemanticDigest == initial.SemanticDigest || changed.Reason != "untrusted_config_digest" {
 		t.Fatalf("changed resume = %+v, initial digest %s", changed, initial.SemanticDigest)
 	}

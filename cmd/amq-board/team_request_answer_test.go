@@ -229,7 +229,7 @@ func TestTeamRequestSignedApprovalRefusesChangedResumeDeclaration(t *testing.T) 
 	t.Setenv("AMQ_TEST_TEAM_RESUME_EDIT", "1")
 	f, signed, currentDigest := newSignedResumeApproval(t)
 	result := f.submit(signed)
-	if !result.OK || result.Outcome != "created" || !strings.Contains(result.Reason, "resume approval not saved:") {
+	if !result.OK || result.Outcome != "created" || !strings.Contains(result.Reason, teamResumeTrustWarningPrefix) {
 		t.Fatalf("approval = %+v", result)
 	}
 	requireResumeTrust(t, f, currentDigest, false)

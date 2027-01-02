@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -95,25 +96,29 @@ func probeTeamStartupRoot(ctx context.Context, child board.Env, plan teamCreateP
 	return teamStartupReport{state: teamSeatReady}
 }
 
+const teamResumeTrustWarningPrefix = "The team runs. Its next resume asks for approval once at the computer. Cause: "
+
 func teamResumeTrustWarning(ctx context.Context, child board.Env, plan teamCreatePlan, operations teamCreateOperations) string {
 	if !operations.approvedResume {
 		return ""
 	}
 	if err := validateTeamDeclarationOnDisk(plan); err != nil {
-		return "resume approval not saved: " + err.Error()
+		return teamResumeTrustWarningPrefix + err.Error()
 	}
 	expected, err := teamDeclarationBytes(plan)
 	if err != nil {
-		return "resume approval not saved: " + err.Error()
+		return teamResumeTrustWarningPrefix + err.Error()
 	}
 	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(expected[".amq/launch.json"]))
-	err = internallaunch.SaveApprovedResumeTrust(ctx, plan.Repository.ProjectRoot, plan.SessionRoot, plan.Request.Name, digest,
+	dryRunCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	err = internallaunch.SaveApprovedResumeTrust(dryRunCtx, plan.Repository.ProjectRoot, plan.SessionRoot, plan.Request.Name, digest,
 		func() error { return validateTeamDeclarationOnDisk(plan) },
 		func(ctx context.Context, dir string, argv []string) ([]byte, error) {
 			return operations.exec(ctx, child, dir, argv, nil)
 		})
 	if err != nil {
-		return "resume approval not saved: " + err.Error()
+		return teamResumeTrustWarningPrefix + err.Error()
 	}
 	return ""
 }
