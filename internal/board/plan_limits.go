@@ -70,6 +70,7 @@ func WithPlanLimits(labelKey []byte, rep usage.Report, r facts.Result, now time.
 		applyIdentity(a, accountFacts, ambiguous)
 		var subscriptionWindow bool
 		a.Limits, subscriptionWindow = accountPlanLimits(quotaAccount, accountFacts, now)
+		a.Limits = withEmptyReports(a.Limits, quotaAccount, accountFacts)
 		if provider == usage.Claude && a.RemoteKey != "" {
 			if a.Kind == usage.KindUnknown {
 				applyHomeLogin(a, r, now, soleOwners)
@@ -84,6 +85,35 @@ func WithPlanLimits(labelKey []byte, rep usage.Report, r facts.Result, now time.
 	}
 	applyDeclarations(labelKey, &out)
 	resolveActiveHomes(out.Accounts, r, ambiguous)
+	return out
+}
+
+// withEmptyReports names an account whose harness reported without numbers.
+// It replaces only the generic missing-window limit: any window stays as is.
+func withEmptyReports(limits []usage.Limit, a usage.Account, r facts.Result) []usage.Limit {
+	if slices.ContainsFunc(limits, func(l usage.Limit) bool { return l.Kind == "window" }) {
+		return limits
+	}
+	l := usage.Limit{Kind: "unknown", Name: "windows", Reason: "windows not reported by the harness"}
+	for _, f := range r.EmptyReports {
+		if f.Account.Provider != a.Harness || f.Account.Remote != a.RemoteKey || a.RemoteKey == "" && a.OrgKey != "" && f.Account.Org != a.OrgKey ||
+			!slices.ContainsFunc(accountHomes(a), func(h string) bool { return sameHomePath(h, f.Account.Home) }) {
+			continue
+		}
+		if l.Since.IsZero() || f.Value.Since.Before(l.Since) {
+			l.Since = f.Value.Since
+		}
+		l.AsOf, l.Source = later(l.AsOf, f.Evidence.ObservedAt), f.Evidence.Source
+	}
+	if l.Since.IsZero() {
+		return limits
+	}
+	out := []usage.Limit{l}
+	for _, other := range limits {
+		if other.Kind != "unknown" || other.Name != "windows" && other.Reason != usage.ClaudeRelayOff {
+			out = append(out, other)
+		}
+	}
 	return out
 }
 
@@ -173,6 +203,12 @@ func claudeHomeFacts(r facts.Result, home string, now time.Time) (facts.Result, 
 	local.Windows = slices.DeleteFunc(local.Windows, func(f facts.Fact[facts.Window]) bool { return exclude(f.Account, f.Evidence.ObservedAt) })
 	local.Money = slices.DeleteFunc(local.Money, func(f facts.Fact[facts.Money]) bool { return exclude(f.Account, f.Evidence.ObservedAt) })
 	local.Buckets = slices.DeleteFunc(local.Buckets, func(f facts.Fact[facts.Bucket]) bool { return exclude(f.Account, f.Evidence.ObservedAt) })
+	local.EmptyReports = slices.DeleteFunc(local.EmptyReports, func(f facts.Fact[facts.EmptyReport]) bool { return exclude(f.Account, f.Evidence.ObservedAt) })
+	if mixed {
+		for i := range local.EmptyReports {
+			ownEmptyRun(&local.EmptyReports[i], at)
+		}
+	}
 	local.Failures = append(local.Failures, r.ForHome("", "").Failures...)
 	return local, at
 }
@@ -670,36 +706,55 @@ func futureResetObservation(r facts.Result, now, latest time.Time) bool {
 }
 
 func joinStatuslineQuotas(accounts []usage.Account, r facts.Result) facts.Result {
-	r.Windows = append([]facts.Fact[facts.Window](nil), r.Windows...)
+	r.Windows = slices.Clone(r.Windows)
 	for i := range r.Windows {
 		w := &r.Windows[i]
-		if w.Account.Provider != facts.ProviderClaude || w.Account.TranscriptPath == "" {
-			continue
-		}
-		var latest time.Time
-		var remote, org string
-		for _, a := range accounts {
-			if a.Harness != usage.Claude || a.RemoteKey == "" || !sameHomePath(a.Home, w.Account.Home) {
-				continue
-			}
-			for _, s := range a.Sessions {
-				if !sameTranscriptPath(s.FilePath, w.Account.TranscriptPath) {
-					continue
-				}
-				for _, m := range s.IdentityMarks {
-					if m.At.IsZero() || m.At.After(w.Evidence.ObservedAt) || m.At.Before(latest) {
-						continue
-					}
-					remote, org, latest = m.RemoteKey, m.OrgKey, m.At
-				}
-			}
-		}
-		if !latest.IsZero() {
-			w.Account.Remote = remote
-			w.Account.Org = org
-		}
+		joinStatuslineLogin(accounts, &w.Account, w.Evidence.ObservedAt)
+	}
+	r.EmptyReports = slices.Clone(r.EmptyReports)
+	for i := range r.EmptyReports {
+		f := &r.EmptyReports[i]
+		ownEmptyRun(f, joinStatuslineLogin(accounts, &f.Account, f.Evidence.ObservedAt))
 	}
 	return r
+}
+
+// joinStatuslineLogin names the login that owned the transcript at the
+// observation. It returns when that login started there, zero if unproved.
+func joinStatuslineLogin(accounts []usage.Account, acct *facts.Account, observed time.Time) time.Time {
+	var latest time.Time
+	if acct.Provider != facts.ProviderClaude || acct.TranscriptPath == "" {
+		return latest
+	}
+	var remote, org string
+	for _, a := range accounts {
+		if a.Harness != usage.Claude || a.RemoteKey == "" || !sameHomePath(a.Home, acct.Home) {
+			continue
+		}
+		for _, s := range a.Sessions {
+			if !sameTranscriptPath(s.FilePath, acct.TranscriptPath) {
+				continue
+			}
+			for _, m := range s.IdentityMarks {
+				if m.At.IsZero() || m.At.After(observed) || m.At.Before(latest) {
+					continue
+				}
+				remote, org, latest = m.RemoteKey, m.OrgKey, m.At
+			}
+		}
+	}
+	if !latest.IsZero() {
+		acct.Remote, acct.Org = remote, org
+	}
+	return latest
+}
+
+// ownEmptyRun keeps a login from inheriting a run that began before its
+// login: only the newest report is proved to be its own.
+func ownEmptyRun(f *facts.Fact[facts.EmptyReport], login time.Time) {
+	if f.Value.Since.Before(login) {
+		f.Value.Since = f.Evidence.ObservedAt
+	}
 }
 
 func mergeAccountHomes(in []usage.Account, now time.Time) []usage.Account {
@@ -913,6 +968,11 @@ func factsForHome(r facts.Result, provider, home string) facts.Result {
 	for _, f := range r.Failures {
 		if f.Account.Provider == provider && sameHomePath(f.Account.Home, home) {
 			out.Failures = append(out.Failures, f)
+		}
+	}
+	for _, f := range r.EmptyReports {
+		if f.Account.Provider == provider && sameHomePath(f.Account.Home, home) {
+			out.EmptyReports = append(out.EmptyReports, f)
 		}
 	}
 	return out

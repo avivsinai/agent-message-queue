@@ -127,10 +127,11 @@ The quota relay reads no transcript content, credentials or Claude settings. It
 always exits 0 without output. Current live Claude windows print the percent
 left, reset time, reading age and, for a stream reading, `from Claude stream`.
 Each window keeps its own latest value, time, source and transcript.
-A five-hour update leaves the weekly reading intact. Without a reading, Claude shows
-`No pre-limit quota reading (terminal status line not wired; use AMQ
-claude-print or pipe Claude rate_limit_event lines to amq-board statusline)`;
-saved post-rejection resets still display separately. A turn mixing priced
+A five-hour update leaves the weekly reading intact. Without a reading, the
+account says that no 5-hour or weekly limits were reported. When its status
+line arrived in the last 15 minutes with neither window, the account instead
+says that Claude reported without limit numbers, and since when.
+Saved post-rejection resets still display separately. A turn mixing priced
 and unpriced responses marks its priced cost as a lower bound and does
 not claim the whole seat or fleet share.
 

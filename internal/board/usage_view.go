@@ -279,7 +279,7 @@ func publicLimits(rows []usage.Limit) []usage.Limit {
 	for i, row := range rows {
 		out[i] = usage.Limit{
 			Kind: row.Kind, Name: row.Name, Balance: row.Balance,
-			ResetsAt: row.ResetsAt, AsOf: row.AsOf, Source: row.Source, Reason: row.Reason,
+			ResetsAt: row.ResetsAt, AsOf: row.AsOf, Source: row.Source, Reason: row.Reason, Since: row.Since,
 			Bucket: row.Bucket, UsedPercent: row.UsedPercent, WindowMinutes: row.WindowMinutes,
 			Unlimited: row.Unlimited, Used: row.Used, Cap: row.Cap,
 			RemainingPercent: row.RemainingPercent, Status: row.Status, Past: row.Past,

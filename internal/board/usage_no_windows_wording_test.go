@@ -1,10 +1,15 @@
 package board
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/usagecache"
 )
 
 const wantClaudeNoWindowNumbers = "No 5-hour or weekly limits were reported for this account. Some Claude accounts report no numbers even when the status line is connected."
@@ -33,5 +38,82 @@ func checkClaudeNoWindowWording(t *testing.T, limit usage.Limit) {
 	pages := accountLimitPages(view, now)
 	if len(pages) != 1 || len(pages[0].Lines) != 1 || pages[0].Lines[0].Text != wantClaudeNoWindowNumbers {
 		t.Fatalf("HTML lines = %+v; want only %q", pages, wantClaudeNoWindowNumbers)
+	}
+}
+
+// Regression for issue 3402: a valid status line with no limit numbers was
+// dropped, so the board could not tell it from a login that never reported.
+func TestClaudeReportWithoutNumbersIsNamedForItsLoginOnly(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	home := filepath.Join(root, "claude")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	transcript := func(login string) string { return filepath.Join(home, "projects", "work", login+".jsonl") }
+	record := func(login, limits string) {
+		t.Helper()
+		if err := usagecache.RecordClaudeStatusline([]byte(fmt.Sprintf(`{"transcript_path":%q,"rate_limits":%s}`, transcript(login), limits))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	var sessions []usage.Session
+	for _, login := range []string{"empty", "invalid"} {
+		sessions = append(sessions, usage.Session{Harness: usage.Claude, Provider: "anthropic", RemoteKey: login, FilePath: transcript(login),
+			IdentityMarks: []usage.IdentityMark{{RemoteKey: login, At: start.Add(-time.Hour)}}})
+	}
+	// faces returns one login's text line and its line on the page.
+	faces := func(login string, now time.Time) (string, string) {
+		t.Helper()
+		store, err := usagecache.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := store.LoadFacts()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep := WithPlanLimits(testLabelKey, usage.Report{Now: now, Accounts: []usage.Account{{Harness: usage.Claude, Provider: "anthropic", Home: home, Sessions: sessions}}}, r, now)
+		for _, a := range rep.Accounts {
+			if a.RemoteKey != login {
+				continue
+			}
+			// The board publishes the public view, so both faces read that one.
+			view := publicUsageView(testLabelKey, WithUsage(Model{GeneratedAt: now}, usage.Report{Now: now, Accounts: []usage.Account{a}}, nil).Usage)
+			pages := accountLimitPages(view, now)
+			if len(pages) != 1 || len(pages[0].Lines) != 1 {
+				t.Fatalf("page of %s = %+v; want one line", login, pages)
+			}
+			return limitsLine(view.Accounts[0].Limits, now, usage.Claude), pages[0].Lines[0].Text
+		}
+		t.Fatalf("no account for %s: %+v", login, rep.Accounts)
+		return "", ""
+	}
+
+	record("invalid", `{"five_hour":{"used_percentage":150}}`)
+	record("empty", `{}`)
+	sentence := func(at time.Time) string {
+		return "Claude has reported for this account without 5-hour or weekly limit numbers since " + at.Format("Jan 2 15:04") + ". The status line is connected. Some Claude accounts report no numbers."
+	}
+	text, page := faces("empty", time.Now())
+	if text != page || text != sentence(start) && text != sentence(time.Now()) {
+		t.Errorf("text = %q, HTML = %q; want %q", text, page, sentence(start))
+	}
+	if text, page := faces("invalid", time.Now()); text != wantClaudeNoWindowNumbers || page != wantClaudeNoWindowNumbers {
+		t.Errorf("login without a valid report: text = %q, HTML = %q; want %q", text, page, wantClaudeNoWindowNumbers)
+	}
+	if text, page := faces("empty", time.Now().Add(LimitsStaleAfter+time.Minute)); text != wantClaudeNoWindowNumbers || page != wantClaudeNoWindowNumbers {
+		t.Errorf("expired report: text = %q, HTML = %q; want %q", text, page, wantClaudeNoWindowNumbers)
+	}
+
+	record("empty", fmt.Sprintf(`{"five_hour":{"used_percentage":40,"resets_at":%d}}`, start.Add(time.Hour).Unix()))
+	record("empty", `{}`)
+	if text, page := faces("empty", time.Now()); !strings.Contains(text, "5 h 60% left") || !strings.Contains(page, "5 h 60% left") {
+		t.Errorf("empty report hid a valid window: text = %q, HTML = %q", text, page)
 	}
 }

@@ -3,9 +3,11 @@ package usagecache
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 
@@ -38,6 +40,15 @@ type statuslineEntry struct {
 	Source         string            `json:"source,omitempty"`
 	FiveHour       *statuslineWindow `json:"five_hour,omitempty"`
 	SevenDay       *statuslineWindow `json:"seven_day,omitempty"`
+	// NoNumbers holds the valid deliveries without a window, by transcript:
+	// sessions of one home can belong to different logins.
+	NoNumbers map[string]statuslineEmptyRun `json:"no_numbers,omitempty"`
+}
+
+// statuslineEmptyRun is an unbroken run of deliveries without a window.
+type statuslineEmptyRun struct {
+	Since      time.Time `json:"since"`
+	ObservedAt time.Time `json:"observed_at"`
 }
 
 type statuslineWindow struct {
@@ -120,7 +131,7 @@ func recordClaudeEntries(home, root string, entries ...statuslineEntry) error {
 	for _, reading := range entries {
 		e = reading.merge(e)
 	}
-	if e.FiveHour == old.FiveHour && e.SevenDay == old.SevenDay {
+	if e.FiveHour == old.FiveHour && e.SevenDay == old.SevenDay && maps.Equal(e.NoNumbers, old.NoNumbers) {
 		return nil
 	}
 	if cache.Homes == nil {
@@ -137,9 +148,11 @@ func recordClaudeEntries(home, root string, entries ...statuslineEntry) error {
 }
 
 func (e statuslineEntry) merge(old statuslineEntry) statuslineEntry {
+	e.NoNumbers = e.mergeNoNumbers(old.NoNumbers)
 	e.FiveHour = e.mergeWindow(old.FiveHour, e.FiveHour)
 	e.SevenDay = e.mergeWindow(old.SevenDay, e.SevenDay)
 	if e.FiveHour == old.FiveHour && e.SevenDay == old.SevenDay {
+		old.NoNumbers = e.NoNumbers
 		return old
 	}
 	// Older readers have one transcript field for both windows. Never give
@@ -153,6 +166,36 @@ func (e statuslineEntry) merge(old statuslineEntry) statuslineEntry {
 	return e
 }
 
+// mergeNoNumbers extends or ends the run of e's own transcript. A window ends
+// it, and so does a silence longer than the stale bound.
+func (e statuslineEntry) mergeNoNumbers(old map[string]statuslineEmptyRun) map[string]statuslineEmptyRun {
+	run, known := old[e.TranscriptPath]
+	if known && run.ObservedAt.After(e.ObservedAt) {
+		return old
+	}
+	empty := e.FiveHour == nil && e.SevenDay == nil
+	if !empty && !known || empty && known && e.ObservedAt.Sub(run.ObservedAt) < statuslineRefreshAfter {
+		return old
+	}
+	out := make(map[string]statuslineEmptyRun, len(old)+1)
+	for path, other := range old {
+		if e.ObservedAt.Sub(other.ObservedAt) <= statuslineStaleAfter {
+			out[path] = other
+		}
+	}
+	if !empty {
+		delete(out, e.TranscriptPath)
+		return out
+	}
+	run, live := out[e.TranscriptPath]
+	if !live {
+		run.Since = e.ObservedAt
+	}
+	run.ObservedAt = e.ObservedAt
+	out[e.TranscriptPath] = run
+	return out
+}
+
 func statuslineReading(in statuslineInput, home string, now time.Time) (statuslineEntry, bool) {
 	observed := now.UTC()
 	// Login marks have subsecond precision. Only the reset comparison
@@ -162,7 +205,10 @@ func statuslineReading(in statuslineInput, home string, now time.Time) (statusli
 	reading.TranscriptPath = canonicalTranscriptPath(in.TranscriptPath, home)
 	reading.FiveHour = currentStatuslineWindow(in.RateLimits.FiveHour, reference)
 	reading.SevenDay = currentStatuslineWindow(in.RateLimits.SevenDay, reference)
-	if reading.FiveHour == nil && reading.SevenDay == nil {
+	// Only absent windows make an empty delivery. A window that is present
+	// but expired or out of range proves nothing.
+	empty := in.RateLimits.FiveHour == nil && in.RateLimits.SevenDay == nil
+	if reading.FiveHour == nil && reading.SevenDay == nil && !empty {
 		return statuslineEntry{}, false
 	}
 	reading.ObservedAt = observed
@@ -308,7 +354,8 @@ func readStatuslineFile(path string) (statuslineFileV1, bool, error) {
 }
 
 // usageResultWithoutStatusline keeps Claude identity facts while removing
-// the independent status-line facts merged by LoadFacts.
+// the independent status-line facts merged by LoadFacts, empty reports
+// included.
 func usageResultWithoutStatusline(r usage.Result) usage.Result {
 	out := usage.Result{Buckets: r.Buckets, Identities: r.Identities}
 	out.Windows = withoutStatusline(r.Windows)
@@ -353,6 +400,17 @@ func (s Store) loadStatuslineFacts(now time.Time) usage.Result {
 		entry := f.Homes[home]
 		out.Windows = appendCurrentStatuslineWindow(out.Windows, home, entry.FiveHour, "five_hour", usage.Window5h, 300, now)
 		out.Windows = appendCurrentStatuslineWindow(out.Windows, home, entry.SevenDay, "seven_day", usage.WindowWeekly, 10080, now)
+		for _, path := range slices.Sorted(maps.Keys(entry.NoNumbers)) {
+			run := entry.NoNumbers[path]
+			if run.ObservedAt.After(now) || now.Sub(run.ObservedAt) > statuslineStaleAfter {
+				continue
+			}
+			out.EmptyReports = append(out.EmptyReports, usage.Fact[usage.EmptyReport]{
+				Account:  usage.Account{Provider: claudeProvider, Home: home, TranscriptPath: path},
+				Value:    usage.EmptyReport{Since: run.Since},
+				Evidence: usage.Evidence{Source: statuslineSource, Contract: statuslineContract, ObservedAt: run.ObservedAt},
+			})
+		}
 	}
 	return out
 }
