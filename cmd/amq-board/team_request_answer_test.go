@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
@@ -51,6 +52,18 @@ func newTeamRequestAnswerFixtureWithPlan(t *testing.T, displayedDigest string, l
 	preview, err := previewTeamCreate(t.Context(), f.store, f.env, f.state, cfg, request, repository, f.answer.ActionID, detailed)
 	if err != nil {
 		t.Fatal(err)
+	}
+	declarations, err := teamDeclarationBytes(preview.Plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(f.project, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range declarations {
+		if err := os.WriteFile(filepath.Join(f.project, path), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	requester := board.TeamRequester{Handle: "claude", Root: f.base, RootID: f.store.BaseRootID}
 	if displayedDigest == "" {
@@ -168,6 +181,78 @@ func TestTeamRequestApproveCreatesOnceAndNotifiesOnce(t *testing.T) {
 	if err != nil || stored.Coordinator != "claude" {
 		t.Fatalf("approved request record coordinator = %q, %v; want claude", stored.Coordinator, err)
 	}
+}
+
+func newSignedResumeApproval(t *testing.T) (teamRequestAnswerFixture, board.AnswerRequest, string) {
+	t.Helper()
+	currentDigest := "sha256:" + strings.Repeat("d", 64)
+	t.Setenv("AMQ_TEST_TEAM_RESUME_DIGEST", currentDigest)
+	f := newTeamRequestAnswerFixture(t)
+	return f, f.sign(t), currentDigest
+}
+
+func resumeApprovalTrustStore(t *testing.T, f teamRequestAnswerFixture) *internallaunch.TrustStore {
+	t.Helper()
+	stateDir, err := internallaunch.DefaultLaunchStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := internallaunch.OpenSessionTrustStore(stateDir, f.project, "", filepath.Join(f.base, "alpha"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func requireResumeTrust(t *testing.T, f teamRequestAnswerFixture, digest string, want bool) {
+	t.Helper()
+	store := resumeApprovalTrustStore(t, f)
+	_, found, err := store.LoadForDigest(digest)
+	if err != nil || found != want {
+		t.Fatalf("resume trust found = %t, %v; want %t", found, err, want)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(store.Path()), "resume-grant.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ordinary approval wrote a resume grant: %v", err)
+	}
+}
+
+func TestTeamRequestSignedApprovalTrustsUnchangedResume(t *testing.T) {
+	f, signed, currentDigest := newSignedResumeApproval(t)
+	result := f.submit(signed)
+	if !result.OK || result.Outcome != "created" || result.Reason != "" {
+		t.Fatalf("approval = %+v", result)
+	}
+	requireResumeTrust(t, f, currentDigest, true)
+}
+
+func TestTeamRequestSignedApprovalRefusesChangedResumeDeclaration(t *testing.T) {
+	t.Setenv("AMQ_TEST_TEAM_RESUME_EDIT", "1")
+	f, signed, currentDigest := newSignedResumeApproval(t)
+	result := f.submit(signed)
+	if !result.OK || result.Outcome != "created" || !strings.Contains(result.Reason, "resume approval not saved:") {
+		t.Fatalf("approval = %+v", result)
+	}
+	requireResumeTrust(t, f, currentDigest, false)
+}
+
+func TestTeamRequestResumeTrustWaitsForCheckAgain(t *testing.T) {
+	f, signed, currentDigest := newSignedResumeApproval(t)
+	f.ops.startup = func(context.Context, board.Env, teamCreatePlan, ownerCommandFunc) teamStartupReport {
+		return teamStartupReport{state: teamSeatStarting, reason: "still starting"}
+	}
+	result := f.submit(signed)
+	if result.OK || result.Outcome != "starting" {
+		t.Fatalf("starting approval = %+v", result)
+	}
+	requireResumeTrust(t, f, currentDigest, false)
+
+	f.ops.startup = readyTeamStartup
+	f.q.Option = board.TeamRequestCheckAgain
+	result = f.submit(f.sign(t))
+	if !result.OK || result.Outcome != "created" || result.Reason != "" {
+		t.Fatalf("check again = %+v", result)
+	}
+	requireResumeTrust(t, f, currentDigest, true)
 }
 
 func TestTeamRequestLaunchPreparedCheckAgainResumesSameRequest(t *testing.T) {

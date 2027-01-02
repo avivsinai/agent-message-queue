@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -119,6 +120,34 @@ func validateTeamDeclarationFiles(plan teamCreatePlan) error {
 			return errors.New("team progress declaration rollback state is invalid")
 		}
 		seen[file.Path] = true
+	}
+	return nil
+}
+
+func validateTeamDeclarationOnDisk(plan teamCreatePlan) error {
+	if err := validateTeamDeclarationFiles(plan); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(plan.Repository.ProjectRoot)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if teamDeclarationDirectoryEscapes(root) {
+		return errors.New("team declaration directory escapes its repository")
+	}
+	expected, err := teamDeclarationBytes(plan)
+	if err != nil {
+		return err
+	}
+	for _, path := range teamDeclarationPaths {
+		data, readErr := teamReadDeclaration(root, path)
+		if readErr != nil {
+			return fmt.Errorf("team declaration %s changed: %w", path, readErr)
+		}
+		if subtle.ConstantTimeCompare([]byte(fmt.Sprintf("%x", sha256.Sum256(data))), []byte(fmt.Sprintf("%x", sha256.Sum256(expected[path])))) != 1 {
+			return fmt.Errorf("team declaration %s changed after approval", path)
+		}
 	}
 	return nil
 }

@@ -153,6 +153,7 @@ type teamCreateOperations struct {
 	expectedTrust      *teamNewExpectedTrust
 	repository         *board.TeamRepository // of the exact preview; team.roots may not name it
 	confirmedTrust     bool
+	approvedResume     bool
 	apply              func(context.Context, launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error)
 	exec               ownerCommandFunc
 	startup            teamStartupProbe

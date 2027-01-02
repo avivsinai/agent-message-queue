@@ -154,6 +154,15 @@ on both the base and the new session root before any lookup, reservation, or
 write. A marked agent session or conflicting root pin is refused before
 mutation.
 
+A signed team-request approval covers the unchanged team's later resume as
+well as its first launch. After every seat is ready, the board runs the real
+launch dry run, verifies that all declaration files still match the approved
+bytes, and saves ordinary session launch trust for the dry run's semantic
+digest. Check again performs the same check after a delayed start. A changed
+declaration, failed dry run, or failed trust write does not undo a completed
+team start: the board shows a warning and saves no new trust. The owner can
+inspect the declaration and use the normal launch confirmation flow.
+
 The team request asks for the `main` layout and leaves the placement target
 to the launcher, as the team declaration does, so every managed launcher can
 start a team. tmux starts a detached session. Ghostty and Rex open one new window
