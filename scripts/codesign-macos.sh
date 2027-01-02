@@ -73,10 +73,9 @@ if [[ -n "${AMQ_MACOS_TEAM_ID:-}" ]]; then
   # GoReleaser post-build hooks while letting notarytool submit --wait run
   # concurrently.
   lock_path="${AMQ_MACOS_KEYCHAIN}.lock"
-  lock_waited=0
+  lock_deadline=$((SECONDS + 600))
   while ! mkdir "$lock_path" 2>/dev/null; do
-    lock_waited=$((lock_waited + 1))
-    if (( lock_waited >= 1200 )); then
+    if (( SECONDS >= lock_deadline )); then
       echo "error: timed out waiting for codesign lock: $lock_path" >&2
       exit 1
     fi
