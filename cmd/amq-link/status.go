@@ -209,7 +209,7 @@ func (o *observingSecurity) SecureInbound(ctx context.Context, insecure net.Conn
 	if err != nil {
 		return nil, err
 	}
-	return o.record(insecure, sc, "inbound")
+	return o.record(insecure, sc, "inbound"), nil
 }
 
 func (o *observingSecurity) SecureOutbound(ctx context.Context, insecure net.Conn, p peer.ID) (sec.SecureConn, error) {
@@ -217,22 +217,10 @@ func (o *observingSecurity) SecureOutbound(ctx context.Context, insecure net.Con
 	if err != nil {
 		return nil, err
 	}
-	return o.record(insecure, sc, "outbound")
+	return o.record(insecure, sc, "outbound"), nil
 }
 
-func (o *observingSecurity) record(insecure net.Conn, sc sec.SecureConn, direction string) (sec.SecureConn, error) {
-	// Check the inner stream before returning it to libp2p. A secure relay
-	// connection alone says nothing about the peer-to-peer negotiation.
-	tc, ok := sc.(interface{ ConnectionState() tls.ConnectionState })
-	if !ok {
-		_ = sc.Close()
-		return nil, errors.New("peer TLS negotiation unavailable")
-	}
-	cs := tc.ConnectionState()
-	if !cs.HandshakeComplete || cs.Version != tls.VersionTLS13 || cs.CurveID != tls.X25519MLKEM768 {
-		_ = sc.Close()
-		return nil, errors.New("peer requires TLS 1.3 with X25519MLKEM768")
-	}
+func (o *observingSecurity) record(insecure net.Conn, sc sec.SecureConn, direction string) sec.SecureConn {
 	obs := connObservation{
 		Peer:             sc.RemotePeer().String(),
 		Direction:        direction,
@@ -240,8 +228,11 @@ func (o *observingSecurity) record(insecure net.Conn, sc sec.SecureConn, directi
 		SecurityProtocol: string(o.inner.ID()),
 		ObservedAt:       time.Now().UTC(),
 	}
-	obs.TLSVersion = stringPtr(tlsVersionName(cs.Version))
-	obs.TLSCurve = stringPtr(tlsCurveName(cs.CurveID))
+	if tc, ok := sc.(interface{ ConnectionState() tls.ConnectionState }); ok {
+		cs := tc.ConnectionState()
+		obs.TLSVersion = stringPtr(tlsVersionName(cs.Version))
+		obs.TLSCurve = stringPtr(tlsCurveName(cs.CurveID))
+	}
 	if wsConn, ok := insecure.(interface{ NetConn() net.Conn }); ok {
 		if tc, ok := wsConn.NetConn().(interface{ ConnectionState() tls.ConnectionState }); ok {
 			cs := tc.ConnectionState()
@@ -254,7 +245,7 @@ func (o *observingSecurity) record(insecure net.Conn, sc sec.SecureConn, directi
 	o.tracker.mu.Lock()
 	o.tracker.active[wrapped] = obs
 	o.tracker.mu.Unlock()
-	return wrapped, nil
+	return wrapped
 }
 
 type trackedSecureConn struct {

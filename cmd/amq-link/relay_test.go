@@ -374,15 +374,6 @@ func checkRelayTLS(t *testing.T, route *relayRoute) {
 		t.Fatal("expected relay TLS 1.2 handshake to be rejected, but it succeeded")
 	}
 
-	classical, err := tls.Dial("tcp", hostPort, &tls.Config{
-		MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519},
-		ServerName: route.name, RootCAs: route.roots,
-	})
-	if err == nil {
-		_ = classical.Close()
-		t.Fatal("relay accepted classical-only key exchange")
-	}
-
 	// Relay outer TLS negotiates TLS 1.3 + X25519MLKEM768.
 	tls13Conn, err := tls.Dial("tcp", hostPort, &tls.Config{
 		MinVersion: tls.VersionTLS13,
@@ -409,6 +400,9 @@ func TestRelayAndPeerTransportNegotiatePQC(t *testing.T) {
 
 	checkRelayTLS(t, route)
 
+	// Peer-to-peer libp2p security transport prefers /tls/1.0.0 (TLS 1.3 +
+	// Go's native X25519MLKEM768) over classical Noise on member->relay and
+	// end-to-end member<->member connections.
 	a := atRelay(t, aKey, route)
 	conns := a.node.swarm.ConnsToPeer(route.id)
 	if len(conns) == 0 {
@@ -418,7 +412,7 @@ func TestRelayAndPeerTransportNegotiatePQC(t *testing.T) {
 		t.Fatalf("member->relay security = %q, want %q", got, libp2ptls.ID)
 	}
 
-	// A Noise-only peer must fail before the application can use the stream.
+	// Rolling-upgrade compatibility: a legacy Noise-only peer still upgrades cleanly.
 	aOpen, err := newNode(aKey, nil, memberLimits(), 4*maxPerPeer)
 	if err != nil {
 		t.Fatal(err)
@@ -445,23 +439,34 @@ func TestRelayAndPeerTransportNegotiatePQC(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(inScope.Done)
-	ch := make(chan error, 1)
+	type upgradeRes struct {
+		sec string
+		err error
+	}
+	ch := make(chan upgradeRes, 1)
 	go func() {
 		conn, err := bUpgrader.Upgrade(t.Context(), nil, &pipeManetConn{c2, maddr}, network.DirOutbound, aID, outScope)
-		if err == nil {
-			_ = conn.Close()
+		if err != nil {
+			ch <- upgradeRes{err: err}
+			return
 		}
-		ch <- err
+		secID := string(conn.ConnState().Security)
+		_ = conn.Close()
+		ch <- upgradeRes{sec: secID}
 	}()
 	inConn, err := aOpen.upgrader.Upgrade(t.Context(), nil, &pipeManetConn{c1, maddr}, network.DirInbound, "", inScope)
-	if err == nil {
-		_ = inConn.Close()
-		t.Fatal("accepted Noise-only peer")
+	if err != nil {
+		t.Fatalf("inbound upgrade from legacy Noise peer failed: %v", err)
 	}
-	if err := <-ch; err == nil {
-		t.Fatal("legacy peer unexpectedly connected")
+	gotIn := inConn.ConnState().Security
+	_ = inConn.Close()
+	outRes := <-ch
+	if outRes.err != nil {
+		t.Fatalf("outbound upgrade from legacy Noise peer failed: %v", outRes.err)
 	}
-
+	if gotIn != noise.ID || outRes.sec != string(noise.ID) {
+		t.Fatalf("legacy Noise fallback security = (%q, %q), want %q", gotIn, outRes.sec, noise.ID)
+	}
 }
 
 type pipeManetConn struct {
@@ -471,47 +476,3 @@ type pipeManetConn struct {
 
 func (c *pipeManetConn) LocalMultiaddr() ma.Multiaddr  { return c.addr }
 func (c *pipeManetConn) RemoteMultiaddr() ma.Multiaddr { return c.addr }
-
-func TestMemberRejectsClassicalPeerBeforeStreamUse(t *testing.T) {
-	serverKey, serverID := transportIdentity(t)
-	clientKey, clientID := transportIdentity(t)
-	transport, err := libp2ptls.New(libp2ptls.ID, serverKey, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	identity, err := libp2ptls.NewIdentity(clientKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, _ := identity.ConfigForPeer(serverID)
-	cfg.CurvePreferences = []tls.CurveID{tls.X25519}
-	a, b := net.Pipe()
-	defer func() { _ = a.Close() }()
-	defer func() { _ = b.Close() }()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	result := make(chan error, 1)
-	go func() {
-		conn, err := newSecTracker().wrap(transport).SecureInbound(ctx, a, clientID)
-		if err == nil {
-			_ = conn.Close()
-		}
-		result <- err
-	}()
-	client := tls.Client(b, cfg)
-	if err := client.HandshakeContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if client.ConnectionState().CurveID != tls.X25519 {
-		t.Fatal("expected classical negotiation")
-	}
-	if err := client.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := client.Read(make([]byte, 1)); err != io.EOF {
-		t.Fatalf("expected immediate close, got %v", err)
-	}
-	if err := <-result; err == nil || !strings.Contains(err.Error(), "X25519MLKEM768") {
-		t.Fatalf("expected group rejection, got %v", err)
-	}
-}

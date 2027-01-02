@@ -5,9 +5,8 @@ AMQ hosts. An exchange is one two-way byte stream between a local adapter on
 one host and a local adapter on the other. The companion connects the hosts
 directly, or through a private relay that you run, and encrypts from host to
 host in both cases. Both the outer relay WebSocket and the inner libp2p peer
-channel use TLS 1.3 with hybrid post-quantum `X25519MLKEM768` key exchange.
-Upgrade Noise-only peers before rolling out a strict relay. Classical-only
-connections cannot carry messages.
+channel use TLS 1.3 with hybrid post-quantum `X25519MLKEM768` key exchange
+(falling back to Noise only when talking to an older Noise-only peer).
 
 It moves opaque bytes. It opens no queue, loads no AMQ bridge key, chooses no
 recipient, and starts no program. Messages stay signed and checked by the

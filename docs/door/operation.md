@@ -26,7 +26,7 @@ Write `~/.amq/door/config.json` as the account of the door. The directory
 | --- | --- |
 | `origin` | The public address, in lower case and without a path. An explicit default port `:443` is refused; omit it. The door answers only for this host name. |
 | `listen` | The local address and port of the server. Without `tls_cert` and `tls_key` it must be a loopback IP address with a port, such as `127.0.0.1:8765` or `[::1]:8765`. |
-| `tls_cert`, `tls_key` | The certificate chain and the key for the host name of `origin`. With both, the door ends TLS itself (requiring TLS 1.3 and hybrid post-quantum `X25519MLKEM768`). Leave out both when a [proxy](#behind-a-proxy) on this computer ends TLS. |
+| `tls_cert`, `tls_key` | The certificate chain and the key for the host name of `origin`. With both, the door ends TLS itself and refuses a client without TLS 1.3 and hybrid post-quantum `X25519MLKEM768`. Leave out both when a [proxy](#behind-a-proxy) on this computer ends TLS. |
 | `root` | The base root of one initialized queue. |
 | `amq` | The program that each tool runs. |
 | `path` | The `PATH` of that program. Include the directory of `amq-bridge` when a mailbox writes to another machine. The default is `/usr/local/bin:/usr/bin:/bin`. |

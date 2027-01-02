@@ -24,6 +24,7 @@ import (
 	"github.com/libp2p/go-libp2p/p2p/muxer/yamux"
 	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 	"github.com/libp2p/go-libp2p/p2p/net/upgrader"
+	"github.com/libp2p/go-libp2p/p2p/security/noise"
 	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
 	ma "github.com/multiformats/go-multiaddr"
 	"github.com/multiformats/go-multistream"
@@ -108,12 +109,20 @@ func newNode(key crypto.PrivKey, gate connmgr.ConnectionGater, limits rcmgr.Part
 	mux := *yamux.DefaultTransport
 	mux.MaxStreamWindowSize = streamWindow
 	muxers := []upgrader.StreamMuxer{{ID: yamux.ID, Muxer: &mux}}
+	// Prefer libp2p TLS 1.3 (Go's crypto/tls negotiates hybrid X25519MLKEM768
+	// post-quantum key exchange by default) ahead of classical Noise so paired
+	// peers get end-to-end PQ confidentiality while keeping rolling-upgrade
+	// compatibility with Noise-only peers.
 	tlsSec, err := libp2ptls.New(libp2ptls.ID, key, muxers)
 	if err != nil {
 		return nil, err
 	}
+	noiseSec, err := noise.New(noise.ID, key, muxers)
+	if err != nil {
+		return nil, err
+	}
 	tracker := newSecTracker()
-	up, err := upgrader.New([]sec.SecureTransport{tracker.wrap(tlsSec)}, muxers, nil, manager, gate, upgrader.WithAcceptTimeout(openLimit))
+	up, err := upgrader.New([]sec.SecureTransport{tracker.wrap(tlsSec), tracker.wrap(noiseSec)}, muxers, nil, manager, gate, upgrader.WithAcceptTimeout(openLimit))
 	if err != nil {
 		return nil, err
 	}

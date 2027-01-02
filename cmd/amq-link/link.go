@@ -61,7 +61,7 @@ func (d *relayDialer) use(n *node, route *relayRoute) error {
 		libp2pws.WithHandshakeTimeout(openLimit),
 		libp2pws.WithTLSClientConfig(&tls.Config{
 			MinVersion:       tls.VersionTLS13,
-			CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+			CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
 			ServerName:       route.name,
 			RootCAs:          route.roots,
 		}))
