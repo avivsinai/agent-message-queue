@@ -76,7 +76,7 @@ func TestPresenceUpdateKeepsWakeWriteCommittedMidUpdate(t *testing.T) {
 			release()
 			t.Error("presence lock was free inside Update; a wake write could interleave with the update")
 		}
-		go func() { wakeDone <- setWakeDoorbellStatusInDir(agentDir, "claude", true, 3) }()
+		go func() { wakeDone <- setWakeDoorbellStatusInDir(agentDir, "claude", true, 3, "", "") }()
 		p.Note = "reviewing"
 	}); err != nil {
 		t.Fatal(err)

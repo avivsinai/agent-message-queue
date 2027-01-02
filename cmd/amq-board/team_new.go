@@ -10,7 +10,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,9 +45,7 @@ type teamNewOptions struct {
 	// agentNotice is set for a plain preview from an agent session. It names
 	// the folder and the command the owner runs, in place of the token.
 	agentNotice string
-	// leadModel is the lead model of the selected team.roots choice, for a
-	// run with no --lead and no saved defaults.
-	leadModel string
+	roots       []board.TeamRepository
 	// unlisted marks a repository path that no team.roots entry names. It
 	// takes its models from the request, so no later check compares a model
 	// with its harness.
@@ -235,18 +232,6 @@ func teamNewHubLaunchers(cwd string) ([]string, error) {
 	return config.LauncherPreference, nil
 }
 
-// teamNewLeadModel is the lead model of a run without --lead and saved
-// defaults when the team.roots entry does not list its own lead model: the
-// first model of the entry in sorted alias order. A path that no entry names
-// runs the lead model of its harness.
-func teamNewLeadModel(repository board.TeamRepository, unlisted bool) string {
-	aliases := slices.Sorted(maps.Keys(repository.Models))
-	if unlisted || len(aliases) == 0 {
-		return repository.LeadModel()
-	}
-	return repository.Models[aliases[0]]
-}
-
 // teamNewUnlistedCatalog gives an unlisted repository the models and the
 // launcher of the request, as a team.roots entry lists them. The harness of
 // the lead is the primary harness. A model ID can hold ":" or "/", which an
@@ -295,8 +280,10 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 	if lead == "" && haveDefaults {
 		lead = defaults.Seats[0].Harness + ":" + defaults.Seats[0].Model
 	}
-	if model := cmp.Or(options.leadModel, teamNewLeadModel(repository, options.unlisted)); lead == "" && model != "" {
-		lead = repository.Harness + ":" + model
+	if lead == "" {
+		if model := board.MergedNewTeamLeadModel(options.roots, repository); model != "" {
+			lead = repository.Harness + ":" + model
+		}
 	}
 	if lead == "" {
 		return board.TeamCreateRequest{}, exitcode.UsageError("repository %s has no lead model; pass --lead", repository.Name)
@@ -737,7 +724,7 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	var options teamNewOptions
 	flags.StringVar(&options.name, "name", "", "team name (default: normalized repository name; repeated dashes collapse, edge dashes are trimmed)")
 	flags.StringVar(&options.repo, "repo", "", "configured repository name or Git path; the path can also be the one word without a flag")
-	flags.StringVar(&options.lead, "lead", "", "lead as [harness:]full-model-id")
+	flags.StringVar(&options.lead, "lead", "", "lead as [harness:]full-model-id (default: saved lead, then repository default, then first model in alias order)")
 	flags.IntVar(&options.coders, "coders", -1, "number of coders")
 	flags.StringVar(&options.harness, "harness", "", "coder harness")
 	flags.StringVar(&options.coderModel, "coder-model", "", "full model ID for every coder")

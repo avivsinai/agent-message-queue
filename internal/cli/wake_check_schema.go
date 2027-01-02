@@ -129,6 +129,10 @@ type wakeCheckWakeDecision struct {
 	TargetDigest *string
 	StartedAt    *string
 	BaselineAt   *string
+
+	DraftSensor    string
+	InputHold      string
+	InputHoldUntil string
 }
 
 type wakeCheckImageDecision struct {
@@ -249,6 +253,10 @@ type wakeCheckWakeV2 struct {
 	StartedAt    *string `json:"started_at"`
 	BaselineAt   *string `json:"baseline_at"`
 
+	DraftSensor    string `json:"draft_sensor,omitempty"`
+	InputHold      string `json:"input_hold,omitempty"`
+	InputHoldUntil string `json:"input_hold_until,omitempty"`
+
 	Doorbell   *wakeChannel `json:"doorbell"`
 	WaiterLive bool         `json:"waiter_live"`
 }
@@ -341,6 +349,10 @@ func renderWakeCheckV2(decision wakeCheckDecision) wakeCheckResultV2 {
 			TargetDigest: decision.Wake.TargetDigest,
 			StartedAt:    decision.Wake.StartedAt,
 			BaselineAt:   decision.Wake.BaselineAt,
+
+			DraftSensor:    decision.Wake.DraftSensor,
+			InputHold:      decision.Wake.InputHold,
+			InputHoldUntil: decision.Wake.InputHoldUntil,
 		},
 		Image: wakeCheckImageV2{
 			Running: wakeCheckImageEvidenceV2(decision.Image.Running),

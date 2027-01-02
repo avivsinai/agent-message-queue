@@ -528,9 +528,8 @@ func TestWakeInputGuardRealPTY(t *testing.T) {
 		s.requireDuring(3*time.Second, func(records []wakeInputGuardEditorRecord) bool {
 			return len(records) > 0 && records[len(records)-1].Buffer == "draft"
 		}, "editor did not retain draft before mail")
-		sent := time.Now()
 		s.run("send", "--root", s.root, "--me", "sender", "--to", "seat", "--body", "draft test")
-		s.requireDuring(8*time.Second, func(records []wakeInputGuardEditorRecord) bool {
+		s.requireDuring(30*time.Second, func(records []wakeInputGuardEditorRecord) bool {
 			seen := 0
 			for _, record := range records {
 				if record.Kind != "submit" {
@@ -541,28 +540,8 @@ func TestWakeInputGuardRealPTY(t *testing.T) {
 					return false
 				}
 			}
-			return records[len(records)-1].Buffer == "draft"
-		}, "a submit replaced draft while input was recent")
-		record := s.submit(30*time.Second, priorSubmits)
-		if elapsed := record.At.Sub(sent); elapsed < 8*time.Second || elapsed > 30*time.Second {
-			s.fail(fmt.Sprintf("stale doorbell took %s after this mail, want [8s,30s]", elapsed))
-		}
-		if record.Text != draft+harness.Doorbell {
-			s.fail(fmt.Sprintf("stale submission = %q, want preserved draft plus the exact full doorbell", record.Text))
-		}
-		seen := 0
-		for _, submitted := range s.records() {
-			if submitted.Kind != "submit" {
-				continue
-			}
-			seen++
-			if seen > priorSubmits && submitted.At.After(sent) && submitted.Text == draft {
-				s.fail("a lone Enter after the hold submitted the draft alone")
-			}
-		}
-		if seen != priorSubmits+1 {
-			s.fail(fmt.Sprintf("post-draft submissions = %d, want exactly one eventual stale doorbell", seen-priorSubmits))
-		}
+			return len(records) > 0 && records[len(records)-1].Buffer == draft
+		}, "a likely draft was submitted after the 12s stale time")
 	})
 	t.Run("guard on never sends a lone Enter into typed text", func(t *testing.T) {
 		s := newWakeInputGuardPTYSeat(t, wakeInjectModeRaw, true)

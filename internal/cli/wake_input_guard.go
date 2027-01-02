@@ -4,6 +4,7 @@ import (
 	"errors"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,7 +26,45 @@ type wakeInputGuard struct {
 	factNeedsSample bool
 	// staleAt is when the read that held this attempt's doorbell turns
 	// stale; zero when the attempt was not held by a read.
-	staleAt time.Time
+	staleAt   time.Time
+	staleKind string
+
+	lastKeyAt          atomic.Int64
+	ownWrite           atomic.Bool
+	ownBytes           atomic.Int64
+	ownBytesUntil      atomic.Int64
+	stopArrivals       func() error
+	draftSensorRunning atomic.Bool
+}
+
+func (g *wakeInputGuard) lastKeyAtTime() time.Time {
+	at := g.lastKeyAt.Load()
+	if at == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, at)
+}
+
+func (g *wakeInputGuard) noteOwnDoorbellWrite(count int, now time.Time) {
+	g.ownBytes.Add(int64(count))
+	g.ownBytesUntil.Store(now.Add(wakeOwnArrivalWindow).UnixNano())
+}
+
+func (g *wakeInputGuard) draftSensorFailed() bool {
+	return g != nil && !g.draftSensorRunning.Load()
+}
+
+func (g *wakeInputGuard) Close() error {
+	if g == nil {
+		return nil
+	}
+	g.draftSensorRunning.Store(false)
+	if g.stopArrivals == nil {
+		return nil
+	}
+	stop := g.stopArrivals
+	g.stopArrivals = nil
+	return stop()
 }
 
 const (
@@ -90,6 +129,7 @@ func (cfg *wakeConfig) beginInputAttempt() {
 	if cfg.inputGuard != nil {
 		cfg.inputGuard.plainAttempt = false
 		cfg.inputGuard.staleAt = time.Time{}
+		cfg.inputGuard.staleKind = ""
 	}
 }
 
@@ -117,9 +157,38 @@ func (cfg *wakeConfig) retryWhenInputStale(now time.Time) {
 	}
 }
 
+// setInputHold records the release and its visibility kind without changing
+// the read evidence or the release decision.
+func (cfg *wakeConfig) setInputHold(at time.Time, kind string) {
+	cfg.inputGuard.staleAt = at
+	cfg.inputGuard.staleKind = kind
+}
+
+func wakeInputHoldText(kind string) string {
+	if kind == "read" {
+		return "recent terminal input"
+	}
+	return kind
+}
+
+func activeWakeInputHold(kind, until string, now time.Time) (string, time.Time) {
+	if kind != "draft" && kind != "read" {
+		return "", time.Time{}
+	}
+	at, err := time.Parse(time.RFC3339Nano, until)
+	if err != nil || !at.After(now) {
+		return "", time.Time{}
+	}
+	return kind, at.UTC()
+}
+
 // resumeOwedInput serves retained bytes outside a new notification.
 func (cfg *wakeConfig) resumeOwedInput(output wakePayload) error {
 	cfg.beginInputAttempt()
+	if cfg.inputGuard != nil {
+		cfg.inputGuard.ownWrite.Store(true)
+		defer cfg.inputGuard.ownWrite.Store(false)
+	}
 	_, err := resumeWakeInputDelivery(cfg)
 	if errors.Is(err, errWakeInputHeld) {
 		return deliverWakeTransientAttention(cfg, output, nil)
@@ -164,8 +233,40 @@ func (cfg *wakeConfig) observeSubmit(status string) bool {
 // A Darwin tty can defer assigning its read time until it is statted.
 // Keep the observation current on the wake's existing two-second tick.
 func (cfg *wakeConfig) observeArmedInput() {
-	if cfg.guardedInputEnabled() && cfg.inputGuard != nil && (cfg.hasCurrentSubmit() || !cfg.inputGuard.lastOwnRead.IsZero()) {
-		_, _ = cfg.inputGuard.sample()
+	if !cfg.guardedInputEnabled() || cfg.inputGuard == nil {
+		return
+	}
+	previousSubmit := cfg.inputGuard.lastSubmit
+	if cfg.hasCurrentSubmit() || !cfg.inputGuard.lastOwnRead.IsZero() {
+		state, err := cfg.inputGuard.sample()
+		if cfg.inputGuard.lastSubmit.After(previousSubmit) {
+			if err != nil {
+				// Retry the new submit on the next tick instead of consuming it
+				// without the read sample needed to retime the active hold.
+				cfg.inputGuard.lastSubmit = previousSubmit
+				return
+			}
+			cfg.retimeInputHold(state)
+		}
+	}
+}
+
+func (cfg *wakeConfig) retimeInputHold(state ttyInputState) {
+	g := cfg.inputGuard
+	if g.staleAt.IsZero() || cfg.doorbell.phase != wakeDoorbellRetrying || !state.hasLastRead || state.lastRead.IsZero() {
+		return
+	}
+	now := cfg.wakeDoorbellNow()
+	read := state.lastRead
+	base := read
+	if base.After(now) {
+		base = g.seenFutureRead(base, now)
+		read = time.Time{}
+	}
+	if release, kind, ok := cfg.staleReleaseAt(read, base, true); ok {
+		cfg.setInputHold(release, kind)
+		cfg.retryWhenInputStale(now)
+		persistWakeDoorbellStatusBestEffort(cfg)
 	}
 }
 
@@ -233,12 +334,12 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 		// A clock step can leave a valid read stamp in the future. Its age is
 		// unknown, so the release time runs from when the wake first saw it.
 		since := g.seenFutureRead(state.lastRead, now)
-		if stale := cfg.staleReleaseFor(); stale > 0 && state.pendingBytes == 0 {
-			if now.Sub(since) >= stale {
+		if release, kind, ok := cfg.staleReleaseAt(time.Time{}, since, armed); ok && state.pendingBytes == 0 {
+			if !now.Before(release) {
 				return inputStale
 			}
 			if !owedEnter {
-				g.staleAt = since.Add(stale)
+				cfg.setInputHold(release, kind)
 			}
 		}
 		return inputUnknown
@@ -251,13 +352,13 @@ func (cfg *wakeConfig) inputDecision(owedEnter bool, status string) wakeInputDec
 		// follow bytes the reader has not taken.
 		return inputUnknown
 	}
-	if stale := cfg.staleReleaseFor(); stale > 0 {
-		if now.Sub(state.lastRead) >= stale {
+	if release, kind, ok := cfg.staleReleaseAt(state.lastRead, state.lastRead, armed); ok {
+		if !now.Before(release) {
 			return inputStale
 		}
 		if !owedEnter {
 			// Staleness releases only a full doorbell, never an owed Enter.
-			g.staleAt = state.lastRead.Add(stale)
+			cfg.setInputHold(release, kind)
 		}
 	}
 	return inputUnknown
@@ -273,6 +374,11 @@ func (g *wakeInputGuard) seenFutureRead(read, now time.Time) time.Time {
 	return g.futureSince
 }
 
+// wakeOwnArrivalWindow bounds suppression of wake-owned bytes. A fast
+// reader can consume them before kqueue reports an event, so the count must
+// not suppress later user input forever.
+const wakeOwnArrivalWindow = 100 * time.Millisecond
+
 // hookStaleReleaseTime is the minimum wait before a hook-doorbell seat
 // releases a held doorbell as stale. The harness hook delivers the mail at
 // the turn end or while idle, so the wake can wait; a shorter release joins
@@ -280,9 +386,9 @@ func (g *wakeInputGuard) seenFutureRead(read, now time.Time) time.Time {
 // broken hook reachable.
 const hookStaleReleaseTime = 5 * time.Minute
 
-// staleReleaseFor reports the release time for a held doorbell: 0 stays 0
-// (never); the hook channel waits at least hookStaleReleaseTime; any other
-// channel keeps the setting as the release time.
+// staleReleaseFor reports the configured release time for a held doorbell:
+// 0 stays 0 (never), and the hook channel waits at least
+// hookStaleReleaseTime.
 func (cfg *wakeConfig) staleReleaseFor() time.Duration {
 	stale := cfg.settings.inputStaleFor
 	if stale <= 0 || cfg.publishedChannel != wakeChannelHook {
@@ -292,6 +398,45 @@ func (cfg *wakeConfig) staleReleaseFor() time.Duration {
 		return stale
 	}
 	return hookStaleReleaseTime
+}
+
+// SHORTCUT: Darwin read stamps have one-second granularity and watcher delivery
+// can trail the submit hook by another second. Any draft whose last key is
+// within this two-second window gets only the ordinary read release. A later
+// key starts a draft hold only with a terminal read more than one second after
+// the submit too, because Darwin rounds read stamps up to the next second.
+// Exact harness key events or a tty API with sub-second read ordering can
+// remove the grace.
+const submitEnterGrace = 2 * time.Second
+
+// staleReleaseAt combines the ordinary read wait with the likely-draft wait.
+// read is a normally ordered terminal read and zero for a future read. base is
+// the first observation time for a future read, which gets no draft hold.
+func (cfg *wakeConfig) staleReleaseAt(read, base time.Time, armed bool) (time.Time, string, bool) {
+	stale := cfg.staleReleaseFor()
+	if stale <= 0 {
+		return time.Time{}, "", false
+	}
+	release, kind := base.Add(stale), "read"
+	g := cfg.inputGuard
+	if armed && g.draftKeyAfterSubmit(read) && g.draftSensorRunning.Load() {
+		keyAt := g.lastKeyAtTime()
+		if keyAt.After(g.lastSubmit) {
+			kind = "draft"
+			if keyAt.After(cfg.wakeDoorbellNow()) {
+				keyAt = base
+			}
+			if draftRelease := keyAt.Add(hookStaleReleaseTime); draftRelease.After(release) {
+				release = draftRelease
+			}
+		}
+	}
+	return release, kind, true
+}
+
+func (g *wakeInputGuard) draftKeyAfterSubmit(read time.Time) bool {
+	keyAt := g.lastKeyAtTime()
+	return keyAt.After(g.lastSubmit) && read.After(g.lastSubmit.Add(time.Second)) && !keyAt.Before(g.lastSubmit.Add(submitEnterGrace))
 }
 
 // enterHeld reports whether an Enter that carries no text must not be

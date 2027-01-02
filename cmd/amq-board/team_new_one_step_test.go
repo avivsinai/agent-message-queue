@@ -398,15 +398,15 @@ func TestTeamNewPlanSaysThePathIsUnlisted(t *testing.T) {
 	}
 }
 
-// A team.roots entry runs with its own model list through team new: a claude
-// entry without claude-opus-5-5 gives its first model in sorted alias order to
-// the lead, and the preview has no unlisted line.
+// 0m5w6.4: registration advertised Opus even when only Haiku and Sonnet were listed.
 func TestTeamNewListedEntryWithoutTheDefaultLeadModel(t *testing.T) {
 	project := newUnlistedTeamNewHub(t)
-	entry := teamNewRootsEntry("alpha", project)
-	entry.Models = map[string]string{"sonnet": "claude-sonnet-5", "haiku": "claude-haiku-5"}
-	writeTeamNewRoots(t, entry)
-	code, stdout, stderr := runTeamCaptured(t, "new", project, "--dry-run")
+	code, stdout, stderr := runTeamCaptured(t, "roots", "add", project, "--name", "alpha", "--harness", "claude",
+		"--launcher", "tmux", "--model", "sonnet=claude-sonnet-5", "--model", "haiku=claude-haiku-5")
+	if code != 0 || !strings.Contains(stdout, "Lead model: claude-haiku-5\n") {
+		t.Fatalf("registration exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = runTeamCaptured(t, "new", project, "--dry-run")
 	if code != 0 || !strings.Contains(stdout, "\nSeat lead alpha-lead: claude claude-haiku-5\n") || strings.Contains(stdout, "not in team.roots") {
 		t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}

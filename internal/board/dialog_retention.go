@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -54,8 +55,14 @@ func retainDialogIncidents(previous []RosterEntry, usage *UsageView, next []Rost
 }
 
 // keepDialogClearTimes runs after retention, so a lost marker without later
-// activity still reads unconfirmed here. Only a read that says none sets the
-// time; an absent or unassessed state carries it.
+// activity still reads unconfirmed here. A read that says none sets the time.
+// A complete read that says not_assessed for harness grok also sets it: the
+// relay writes a marker only while a prompt is open. A killed relay leaves
+// its marker; the wake removes it once that process is gone, and the next
+// relay does too. An incomplete Grok not_assessed read cannot prove the
+// close, so it drops the clear time: otherwise that reading looks like a
+// proven close later and keeps an older time. An absent state, any other
+// unassessed state, and a failed or incomplete none carry the time.
 //
 // A newer prompt can replace a lost or still waiting one in the row, and a seat
 // can be missing from a read. The loss then stays on the row, and no clear time
@@ -64,7 +71,7 @@ func retainDialogIncidents(previous []RosterEntry, usage *UsageView, next []Rost
 // The read is stamped after doctor ran, so a prompt could open in between: a
 // held prompt that is not newer than the clear time voids it. The floor notices
 // only a prompt that a commit saw held, so the void always precedes the notice.
-func keepDialogClearTimes(previous []RosterEntry, usage *UsageView, next []RosterEntry, observedAt time.Time) {
+func keepDialogClearTimes(previous []RosterEntry, usage *UsageView, next []RosterEntry, observedAt time.Time, complete bool) {
 	before := make(map[[2]string]RosterEntry, len(previous))
 	for _, seat := range previous {
 		before[[2]string{seat.Session, seat.Handle}] = seat
@@ -83,14 +90,46 @@ func keepDialogClearTimes(previous []RosterEntry, usage *UsageView, next []Roste
 		}
 		switch {
 		case seat.Dialog == nil:
-		case seat.Dialog.State == "none" && seat.DialogLostAt.IsZero():
-			if !old.DialogLostAt.IsZero() || old.DialogClearedAt.IsZero() || old.Dialog == nil || old.Dialog.State != "none" {
+		case !complete && seat.Dialog.State == "not_assessed" && seat.Dialog.Harness == harness.Grok:
+			// This reading is not a close. Keeping an older clear time
+			// would let the next complete read treat it as already clear.
+			seat.DialogClearedAt = time.Time{}
+		case dialogCleared(*seat, complete) && seat.DialogLostAt.IsZero():
+			if !old.DialogLostAt.IsZero() || old.DialogClearedAt.IsZero() || old.Dialog == nil || !dialogAlreadyClear(old.Dialog) {
 				seat.DialogClearedAt = observedAt
 			}
 		case dialogHoldsSeat(seat.Dialog) && !deadlineTime(seat.Dialog.OpenedAt).After(seat.DialogClearedAt):
 			seat.DialogClearedAt = time.Time{}
 		}
 	}
+}
+
+// dialogCleared reports a read that proves the seat holds no prompt. none is
+// that proof for harnesses whose source can be measured idle, including when
+// the read is incomplete. For Grok, none is never reported: a complete
+// not_assessed read is the close, because the relay writes a marker only
+// while a prompt is open. A failed read, or a status other than OK, is not
+// complete, so it cannot clear Grok. A status OK read with coverage gaps
+// still counts. agy also reads not_assessed with no marker, and past the
+// quiet hold while its marker can still exist, so that reading is not a
+// close for agy.
+func dialogCleared(seat RosterEntry, complete bool) bool {
+	if seat.Dialog == nil {
+		return false
+	}
+	if seat.Dialog.State == "none" {
+		return true
+	}
+	return complete && seat.Dialog.State == "not_assessed" && seat.Dialog.Harness == harness.Grok
+}
+
+// dialogAlreadyClear reports a previous dialog reading that already proved
+// the seat held no prompt. keepDialogClearTimes uses it only to keep the
+// first clear time. A zero clear time is still stamped when the current read
+// is itself a clear, including after a failed read that left Grok
+// not_assessed without recording a time.
+func dialogAlreadyClear(d *RosterDialog) bool {
+	return d != nil && (d.State == "none" || (d.State == "not_assessed" && d.Harness == harness.Grok))
 }
 
 // floorIncidentKey is the context key that carries a dialog notice's

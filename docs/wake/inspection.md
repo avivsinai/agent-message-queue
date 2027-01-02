@@ -141,7 +141,8 @@ and gets no passthrough. Set `allow-passthrough all` (tmux 3.4 or later); with
 `on`, and in tmux before 3.4, tmux passes the notice only from a visible pane.
 On macOS, with the input guard on, set `focus-events off`: otherwise tmux sends
 focus reports to each program that turns them on, and the guard reads each
-report as typing and holds the doorbell up to `input_stale_for`. Linux has no
+report as typing and holds the doorbell for the release time
+(`input_stale_for`, at least 5m for a likely draft). Linux has no
 input guard, so this does not apply there. Inside tmux, `amq doctor` reads the
 terminals that show its own pane, `allow-passthrough` as it applies to that
 pane and the server's `focus-events`, with `list-clients` and `show-options`;

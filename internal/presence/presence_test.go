@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -83,6 +84,27 @@ func TestSetStatusReplacesCutPresenceDeliveredRoot(t *testing.T) {
 	got, err := Read(root, "alice")
 	if err != nil || got.Status != "working" || got.Note != "present" {
 		t.Fatalf("after replace: p=%+v err=%v", got, err)
+	}
+}
+
+func TestPresenceReadWithoutInputHoldFields(t *testing.T) {
+	var got Presence
+	if err := Decode([]byte(`{"schema":1,"handle":"worker","status":"active","last_seen":"2026-12-23T10:00:00Z","doorbell_parked":true}`), &got); err != nil {
+		t.Fatal(err)
+	}
+	value := reflect.ValueOf(got)
+	for _, name := range []string{"InputHold", "InputHoldUntil"} {
+		field := value.FieldByName(name)
+		if !field.IsValid() {
+			t.Errorf("Presence.%s is missing", name)
+			continue
+		}
+		if field.String() != "" {
+			t.Errorf("Presence.%s = %q, want empty for old JSON", name, field.String())
+		}
+	}
+	if !got.DoorbellParked {
+		t.Fatal("old doorbell state was not retained")
 	}
 }
 

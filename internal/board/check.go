@@ -473,14 +473,9 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 				}
 			}
 		} else if beadsSourceHealthy(m.Sources) {
-			slices.Sort(idleLabels)
-			verb := "is"
-			if len(idleLabels) > 1 {
-				verb = "are"
-			}
 			problems = append(problems, Problem{
 				Kind:      ProblemReadyQueueLow,
-				Text:      fmt.Sprintf("no unassigned ready beads remain while %s %s idle with no active card or open todo", strings.Join(idleLabels, ", "), verb),
+				Text:      readyQueueLowText(idleLabels),
 				idleSeats: idleSeatParticipants(idleSeats),
 			})
 		}
@@ -1285,6 +1280,15 @@ func unassignedReadyBeads(m Model) []Card {
 		return cmp.Compare(a.ID, b.ID)
 	})
 	return out
+}
+
+func readyQueueLowText(seats []string) string {
+	slices.Sort(seats)
+	verb := "is"
+	if len(seats) > 1 {
+		verb = "are"
+	}
+	return fmt.Sprintf("no unassigned ready beads remain while %s %s idle with no active card or open todo", strings.Join(seats, ", "), verb)
 }
 
 func idleSeatParticipants(seats []Station) []Participant {

@@ -909,12 +909,19 @@ func setWakeDoorbellStatusInDir(
 	me string,
 	parked bool,
 	attempts uint,
+	inputHold string,
+	inputHoldUntil string,
 ) error {
 	return updateWakePresenceInDir(agentDir, me, func(value *presence.Presence) {
 		value.DoorbellParked = parked
 		value.DoorbellAttempts = attempts
+		value.InputHold = inputHold
+		value.InputHoldUntil = inputHoldUntil
 		if !parked {
 			value.DoorbellAttempts = 0
+		}
+		if inputHold == "" {
+			value.InputHoldUntil = ""
 		}
 	})
 }

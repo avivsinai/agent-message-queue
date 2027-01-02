@@ -143,6 +143,45 @@ func TestNotifyReadyQueueLowUsesRoutedSession(t *testing.T) {
 	}
 }
 
+// Field report (issue 3404): a seat that did a short todo made the same
+// empty-queue notice come again, and the notice named other sessions' seats.
+func TestNotifyReadyQueueLowOncePerEmptyQueue(t *testing.T) {
+	plan, r := noticeTestPlan(t, noticeStore(t))
+	plan.Recipients = []string{"lead"}
+	claim, ok := ClaimBeadProject("/tmp/demo", "", Item{Ref: Ref{Kind: RefBead, ID: "demo-r1"}, Namespace: "/tmp/demo-beads/beads.db"}, "/tmp/demo-beads/beads.db", map[string]string{"demo-r1": "open"})
+	if !ok {
+		t.Fatal("no claim action")
+	}
+	var open, ready bool
+	plan.Projected = func(_ Snapshot, now time.Time) Model {
+		seat := func(session, handle string) Station {
+			return Station{Session: session, Handle: handle, State: StationQuiet, Counted: true, WorkMeasured: true, EvidenceAt: now, Wake: StationWake{Live: true}}
+		}
+		model := Model{Generation: 1, Schema: Schema, PublishedAt: now, GeneratedAt: now,
+			Sources: []SourceView{{Name: "beads", Status: StatusOK}}, Stations: []Station{seat("s2", "far-seat")}}
+		if !open {
+			model.Stations = append(model.Stations, seat("s1", "own-seat"))
+		}
+		if ready {
+			model.Columns = []ColumnView{{ID: ColumnUnclaimed, Cards: []Card{{ID: "bead:demo-r1", Title: "Next task", Actions: []Action{claim}, Items: []Item{{Ref: Ref{Kind: RefBead, ID: "demo-r1"}, Source: "beads", State: StateOpenUnowned}}}}}}
+		}
+		return model
+	}
+	for i, step := range []struct {
+		open, ready bool
+		notices     int
+	}{{notices: 1}, {open: true, notices: 1}, {notices: 1}, {open: true, ready: true, notices: 1}, {notices: 2}} {
+		open, ready = step.open, step.ready
+		report := Notify(context.Background(), plan)
+		if report.Err != nil || report.NoticeErr != nil || len(r.calls) != step.notices {
+			t.Fatalf("step %d: %d notices, want %d: %+v err=%v notice=%v", i, len(r.calls), step.notices, r.calls, report.Err, report.NoticeErr)
+		}
+	}
+	if body := r.calls[0].body; !strings.Contains(body, "s1/own-seat is idle") || strings.Contains(body, "far-seat") {
+		t.Fatalf("notice body = %q", body)
+	}
+}
+
 // A lead waiting on a terminal prompt was the only recipient of its own alert.
 func TestNotifyCopiesLeadDialogToOwnerOnce(t *testing.T) {
 	plan, runner := noticeTestPlan(t, noticeStore(t))
