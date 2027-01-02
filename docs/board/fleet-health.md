@@ -207,10 +207,18 @@ while dialog, model-error, and limit states retain their precedence.
 - `seat_waits_on_dialog`: a seat's terminal holds a prompt marker a
   person must answer. The prompt markers are the Claude Code and
   agy permission and question dialogs, the Codex permission requests,
-  the pi prompts, and the coop exec Startup markers of Claude Code,
-  Codex and Cursor. A request that Codex is set to review itself
-  (`approvals_reviewer = "auto_review"`) counts only when the Codex
-  session shows no progress for two minutes, and the notice says so.
+  the pi prompts, the Grok permission, question and sign-in prompts that
+  [its status relay](../wake/grok.md#dialog-guard-grok-prompts) reports, and
+  the coop exec Startup markers of Claude Code, Codex and Cursor. A Grok
+  prompt marker still on disk after ten minutes reads as unconfirmed unless
+  its relay is proven gone. An unreadable Grok marker reads as unconfirmed
+  at any age. A Grok seat with no open prompt reads
+  `not_assessed`, never `none`: no marker does not prove that Grok reports
+  its prompts. After a held Grok prompt, a complete `not_assessed` reading
+  ends the notice under the same activity rules as `none`. A request
+  that Codex is set to review itself (`approvals_reviewer = "auto_review"`)
+  counts only when the Codex session shows no progress for two minutes, and
+  the notice says so.
 
 The Floor and plain-text `amq-board check` group `seat_silent_on_work`
 incidents into one bounded dormant summary when the obligation itself and the
