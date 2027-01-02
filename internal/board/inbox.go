@@ -177,7 +177,7 @@ type AnsweredItem struct {
 	bodyKey     string
 	body        string
 	bodyCut     bool
-	options     []OwnerOption
+	options     []format.DecisionOption
 	answerNote  string
 	thread      []OwnerThreadMessage
 	threadOlder int
@@ -564,7 +564,7 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 	inbox.Answered = append(inbox.Answered, teamOutcomes...)
 	// One order rule for every item kind: blocking first, then oldest.
 	sortOwnerItems(inbox.Items)
-	inbox.Answered = append(inbox.Answered, answeredItems(messages, answerReceipts, now, identities, func(question Message) ([]OwnerThreadMessage, int) {
+	inbox.Answered = append(inbox.Answered, answeredItems(messages, answerReceipts, now, identities, s.labelKey, func(question Message) ([]OwnerThreadMessage, int) {
 		return ownerQuestionThread(s, threads[[2]string{question.Namespace, question.Thread}], question.Root, question.Session)
 	})...)
 	inbox.Answered = append(inbox.Answered, settledInChatItems(s, m.obligations, now, identities)...)
@@ -604,7 +604,8 @@ func answeredNote(answer Message) string {
 	if _, ok, _ := readDecision(answer); ok {
 		return ""
 	}
-	_, note, found := strings.Cut(teamMaskText(picture.RedactBody(answer.Body)), "\n")
+	body := strings.TrimSpace(teamMaskText(picture.RedactBody(answer.Body)))
+	_, note, found := strings.Cut(body, "\n")
 	if !found {
 		return ""
 	}
@@ -615,7 +616,7 @@ func answeredNote(answer Message) string {
 // answeredItems pairs recent owner answers with their original questions.
 // Only the matching receipt in the asker's exact mailbox proves a read.
 // thread reads the thread of a question in the mailbox that holds it.
-func answeredItems(messages map[string]Message, receipts map[string]AnswerReceipt, now time.Time, identities projectIdentityCache, thread func(Message) ([]OwnerThreadMessage, int)) []AnsweredItem {
+func answeredItems(messages map[string]Message, receipts map[string]AnswerReceipt, now time.Time, identities projectIdentityCache, labelKey []byte, thread func(Message) ([]OwnerThreadMessage, int)) []AnsweredItem {
 	cutoff := now.Add(-answeredWindow)
 	var out []AnsweredItem
 	for key, answer := range messages {
@@ -631,12 +632,10 @@ func answeredItems(messages map[string]Message, receipts map[string]AnswerReceip
 			continue
 		}
 		it := AnsweredItem{ID: key, Title: cleanTitle(question.Subject), From: question.From, Answer: answerText(answer), AnsweredAt: answeredAt,
-			bodyKey: question.Key, answerNote: answeredNote(answer)}
+			bodyKey: publicMessageKey(question.Key, labelKey), answerNote: answeredNote(answer)}
 		it.body, it.bodyCut = ownerQuestionBody(question.Body)
 		if d, ok, _ := readDecision(question); ok {
-			for _, o := range ownerask.Options(question.Labels, d.Options) {
-				it.options = append(it.options, OwnerOption(o))
-			}
+			it.options = ownerask.Options(question.Labels, d.Options)
 		}
 		if it.Title == "" {
 			it.Title = "Question answered"

@@ -126,3 +126,32 @@ func TestDefaultViewsStayBoundedWithoutAgentMessageBodies(t *testing.T) {
 		t.Errorf("html view grew %d bytes for 40 bounded overflow rows", grow)
 	}
 }
+
+func TestOwnerTodoHTMLKeepsOneBodyPerTodo(t *testing.T) {
+	const sentinel = "owner-body-sentinel"
+	body := "Do the owner task. " + strings.Repeat(sentinel+" ", 40)
+	now := time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)
+	smallText, smallPage := renderFaces(t, askSnapshot(40, body).Project(DefaultConfig(), now, "test"))
+	largeText, largePage := renderFaces(t, askSnapshot(80, body).Project(DefaultConfig(), now, "test"))
+	// Review finding: moving the old size fixture to worker todos removed the
+	// owner-todo bound. Text stays compact and HTML carries one body per todo.
+	for _, text := range []string{smallText, largeText} {
+		if strings.Contains(text, sentinel) {
+			t.Error("owner todo body reached the compact text face")
+		}
+	}
+	for name, got := range map[string]int{"small": strings.Count(smallPage, body), "large": strings.Count(largePage, body)} {
+		want := 40
+		if name == "large" {
+			want = 80
+		}
+		if got != want {
+			t.Errorf("%s HTML full-body count = %d, want %d", name, got, want)
+		}
+	}
+	// The exact body count rejects a second copy. This bound also keeps the
+	// lede and per-card markup fixed as the number of owner todos grows.
+	if grow := len(largePage) - len(smallPage); grow > 40*(len(body)+2048) {
+		t.Errorf("owner todo HTML grew %d bytes for 40 todos, want one body each", grow)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/ownerask"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 )
@@ -737,11 +738,16 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	}
 	lastAnswer := ""
 	for _, it := range inbox.Answered {
-		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), AnsweredAge: age(now.Sub(it.AnsweredAt)) + " ago", Read: it.Read, SettledInChat: it.settledInChat, Thread: pageThread(it.thread), ThreadOlder: it.threadOlder,
+		thread := it.thread
+		if it.body != "" {
+			thread = slices.DeleteFunc(slices.Clone(thread), func(message OwnerThreadMessage) bool { return message.key == it.bodyKey })
+		}
+		chosen, _ := ownerask.DecisionLabel(it.options, firstLine(it.Answer))
+		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), AnsweredAge: age(now.Sub(it.AnsweredAt)) + " ago", Read: it.Read, SettledInChat: it.settledInChat, Thread: pageThread(thread), ThreadOlder: it.threadOlder,
 			Body: it.body, BodyCut: it.bodyCut, AnswerNote: clean(it.answerNote)}
 		pa.BodyLede, pa.BodyLong = questionLede(it.body)
 		for _, option := range it.options {
-			pa.Options = append(pa.Options, pageAnsweredOption{Label: clean(option.Label), Chosen: option.Label == it.Answer})
+			pa.Options = append(pa.Options, pageAnsweredOption{Label: clean(option.Label), Chosen: option.Label == chosen})
 		}
 		if !it.journalOnly {
 			pa.ReadStatus = "Delivered, not read yet"
