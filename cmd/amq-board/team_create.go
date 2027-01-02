@@ -237,17 +237,18 @@ func teamProjectAmqrc(project string) (route.AmqrcFile, error) {
 }
 
 func teamFleet(request board.TeamCreateRequest, repository board.TeamRepository) (internallaunch.ProjectConfig, []byte, error) {
+	return teamFleetForm(request, repository, true, true)
+}
+
+func teamFleetForm(request board.TeamCreateRequest, repository board.TeamRepository, recoverExited, saveRoles bool) (internallaunch.ProjectConfig, []byte, error) {
 	if request.SchemaVersion == 2 {
-		return teamFleetSchema2(request, repository)
+		return teamFleetSchema2Recovery(request, repository, recoverExited, saveRoles)
 	}
-	return teamFleetEncoding(request, repository, true, true)
+	return teamFleetEncoding(request, repository, recoverExited, saveRoles)
 }
 
 func teamFleetWithoutLaunchRoles(request board.TeamCreateRequest, repository board.TeamRepository, recoverExited bool) (internallaunch.ProjectConfig, []byte, error) {
-	if request.SchemaVersion == 2 {
-		return teamFleetSchema2Recovery(request, repository, recoverExited, false)
-	}
-	return teamFleetEncoding(request, repository, recoverExited, false)
+	return teamFleetForm(request, repository, recoverExited, false)
 }
 
 // legacyTeamFleet reconstructs byte-identical declarations without recovery or saved seat roles.
@@ -295,21 +296,21 @@ func teamFleetEncoding(request board.TeamCreateRequest, repository board.TeamRep
 
 // teamDeclarationCheck reports whether an accepted same-name declaration
 // needs its released recovery and no-role encoding preserved.
-func teamDeclarationCheck(root string, request board.TeamCreateRequest, fleet internallaunch.ProjectConfig) (bool, bool, error) {
+func teamDeclarationCheck(root string, request board.TeamCreateRequest, fleet internallaunch.ProjectConfig) (bool, bool, bool, error) {
 	path := filepath.Join(root, ".amq", "launch.json")
 	raw, err := fsq.ReadRegularNoFollowBounded(path, teamDeclarationMaxBytes)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, false, nil
+		return false, false, false, nil
 	}
 	if err != nil {
-		return false, false, errors.New("existing team declaration could not be read")
+		return false, false, false, errors.New("existing team declaration could not be read")
 	}
 	declaration, err := internallaunch.ParseProjectConfig(path, raw)
 	if err != nil {
-		return false, false, errors.New("existing team declaration could not be validated")
+		return false, false, false, errors.New("existing team declaration could not be validated")
 	}
 	if declaration.DefaultSession != request.Name {
-		return false, false, teamDeclarationConflict{name: declaration.DefaultSession}
+		return false, false, false, teamDeclarationConflict{name: declaration.DefaultSession}
 	}
 	recoverExited := declaration.RecoverExitedSeats
 	noRoles := true
@@ -328,13 +329,9 @@ func teamDeclarationCheck(root string, request board.TeamCreateRequest, fleet in
 	clearLaunchRoles(&declaration)
 	clearLaunchRoles(&fleet)
 	if !reflect.DeepEqual(declaration, fleet) {
-		return false, false, errors.New("the existing same-name declaration differs from the requested team")
+		return false, false, false, errors.New("the existing same-name declaration differs from the requested team")
 	}
-	return recoverExited, noRoles, nil
-}
-
-func teamFleetSchema2(request board.TeamCreateRequest, repository board.TeamRepository) (internallaunch.ProjectConfig, []byte, error) {
-	return teamFleetSchema2Recovery(request, repository, true, true)
+	return recoverExited, noRoles, true, nil
 }
 
 func teamFleetSchema2Recovery(request board.TeamCreateRequest, repository board.TeamRepository, recoverExited, saveRoles bool) (internallaunch.ProjectConfig, []byte, error) {
@@ -477,7 +474,7 @@ func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRe
 	if err := teamNameFree(store.BaseRoot, request.Name); err != nil {
 		return teamCreatePlan{}, err
 	}
-	recoverExited, noRoles, err := teamDeclarationCheck(repository.ProjectRoot, request, fleet)
+	recoverExited, noRoles, found, err := teamDeclarationCheck(repository.ProjectRoot, request, fleet)
 	sessionRoot := filepath.Join(store.BaseRoot, request.Name)
 	var conflict teamDeclarationConflict
 	if errors.As(err, &conflict) {
@@ -490,8 +487,8 @@ func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRe
 	if err != nil {
 		return teamCreatePlan{}, err
 	}
-	if noRoles {
-		if fleet, data, err = teamFleetWithoutLaunchRoles(request, repository, recoverExited); err != nil {
+	if found {
+		if fleet, data, err = teamFleetForm(request, repository, recoverExited, !noRoles); err != nil {
 			return teamCreatePlan{}, err
 		}
 	}
@@ -564,6 +561,12 @@ func decodeTeamCreatePlan(raw json.RawMessage, request board.TeamCreateRequest, 
 		fleet, data, err = teamFleetWithoutLaunchRoles(request, plan.Repository, true)
 		if err == nil && bytes.Equal(data, plan.FleetData) {
 			log.Printf("team create: resumed declaration without launch roles")
+		}
+	}
+	if err == nil && !bytes.Equal(data, plan.FleetData) {
+		fleet, data, err = teamFleetForm(request, plan.Repository, false, true)
+		if err == nil && bytes.Equal(data, plan.FleetData) {
+			log.Printf("team create: resumed role declaration without recovery")
 		}
 	}
 	if err == nil && !bytes.Equal(data, plan.FleetData) {

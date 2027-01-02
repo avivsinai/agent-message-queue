@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
@@ -188,6 +188,71 @@ func TestTeamCreateDetectsHubRosterChange(t *testing.T) {
 	}
 }
 
+func teamDeclarationFixture(t *testing.T, project string, fleet internallaunch.ProjectConfig, recoverExited, saveRoles bool) (internallaunch.ProjectConfig, []byte) {
+	t.Helper()
+	fleet.RecoverExitedSeats = recoverExited
+	declared, err := fleet.DeclaredAgents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fleet.Agents = declared
+	for i := range fleet.Agents {
+		fleet.Agents[i].Adapter = ""
+		if !saveRoles {
+			fleet.Agents[i].LaunchRole = ""
+		}
+	}
+	data, err := json.MarshalIndent(fleet, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, '\n')
+	parsed, err := internallaunch.ParseProjectConfig(filepath.Join(project, ".amq", "launch.json"), data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parsed, data
+}
+
+func assertTeamCreateAdoptsDeclaration(t *testing.T, f teamCreateTestEnv, request board.TeamCreateRequest, repository board.TeamRepository, released []byte, recoverExited bool) {
+	t.Helper()
+	path := filepath.Join(f.project, ".amq", "launch.json")
+	if err := os.WriteFile(path, released, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := f.answer
+	answer.Payload = string(payload)
+	ops := newTeamTestOperationsForRecovery(t, f.base, true, &f.applyCall, recoverExited)
+	ops.confirmedTrust = true
+	first := submitTeamCreate(t.Context(), f.store, f.env, f.state, answer, ops, func(context.Context) bool { return true })
+	if first.Indeterminate || len(first.Choices) != 1 {
+		t.Fatalf("same-name start = %+v", first)
+	}
+	saved, found, err := f.store.LookupOwnerAction(answer)
+	if err != nil || !found {
+		t.Fatalf("same-name action lookup: found=%t err=%v", found, err)
+	}
+	plan, err := decodeTeamCreatePlan(saved.Payload, request, f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(plan.FleetData, released) {
+		t.Fatalf("same-name plan re-encoded declaration:\n%s\nwant:\n%s", plan.FleetData, released)
+	}
+	answer.Item, answer.Option = first.Choices[0].ActionID, string(launchapi.DecisionAcceptDegraded)
+	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, answer, ops, func(context.Context) bool { return true })
+	if result.Indeterminate || result.ID != "message-one" || f.applyCall != 1 {
+		t.Fatalf("same-name resume = %+v, applies=%d", result, f.applyCall)
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, released) {
+		t.Fatalf("existing declaration changed: %v", err)
+	}
+}
+
 // #2699 ruling (https://github.com/avivsinai/agent-message-queue/pull/2699#issuecomment-7821311446):
 // a team over an existing same-name declaration without the key keeps
 // recovery off, and its launch choice resumes.
@@ -195,43 +260,45 @@ func TestTeamCreateAdoptsSameNameReleasedDeclaration(t *testing.T) {
 	for _, test := range []struct {
 		name          string
 		recoverExited bool
+		saveRoles     bool
 	}{
 		// Review finding: the released declaration without recovery or roles was refused.
 		{name: "before recovery"},
 		// Review finding: the v0.350.0 declaration with recovery but no roles was refused.
 		{name: "recovery without roles", recoverExited: true},
+		// Review finding: a role-bearing declaration without recovery was upgraded to recovery on.
+		{name: "roles without recovery", saveRoles: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newTeamCreateTestEnvWithMode(t, "")
-			fleet := f.plan.Fleet
-			fleet.Agents = slices.Clone(fleet.Agents)
-			fleet.RecoverExitedSeats = test.recoverExited
-			for i := range fleet.Agents {
-				fleet.Agents[i].LaunchRole = ""
-				fleet.Agents[i].Adapter = ""
-			}
-			released, err := json.MarshalIndent(fleet, "", "  ")
-			released = append(released, '\n')
+			_, released := teamDeclarationFixture(t, f.project, f.plan.Fleet, test.recoverExited, test.saveRoles)
+			assertTeamCreateAdoptsDeclaration(t, f, f.request, f.plan.Repository, released, test.recoverExited)
+		})
+	}
+}
+
+func TestTeamCreateAdoptsSameNameSchema2ConsultantDeclaration(t *testing.T) {
+	for _, recoverExited := range []bool{false, true} {
+		// Review finding: derived consultant roles hid the released no-role encoding.
+		t.Run(fmt.Sprintf("recovery_%t", recoverExited), func(t *testing.T) {
+			f := newTeamCreateTestEnvWithMode(t, "")
+			request := consultantWriterRequest()
+			repository := consultantWriterRepository(f.project)
+			fleet, _, err := teamFleet(request, repository)
 			if err != nil {
 				t.Fatal(err)
 			}
+			_, released := teamDeclarationFixture(t, f.project, fleet, recoverExited, false)
 			path := filepath.Join(f.project, ".amq", "launch.json")
 			if err := os.WriteFile(path, released, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			ops := newTeamTestOperationsForRecovery(t, f.base, true, &f.applyCall, test.recoverExited)
-			first := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, ops, func(context.Context) bool { return true })
-			if first.Indeterminate || len(first.Choices) != 1 {
-				t.Fatalf("same-name start = %+v", first)
+			plan, err := makeTeamCreatePlan(request, repository, f.store, f.env.Now())
+			if err != nil {
+				t.Fatal(err)
 			}
-			answer := f.answer
-			answer.Item, answer.Option = first.Choices[0].ActionID, string(launchapi.DecisionAcceptDegraded)
-			result := submitTeamCreate(t.Context(), f.store, f.env, f.state, answer, ops, func(context.Context) bool { return true })
-			if result.Indeterminate || result.ID != "message-one" || f.applyCall != 1 {
-				t.Fatalf("same-name resume = %+v, applies=%d", result, f.applyCall)
-			}
-			if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, released) {
-				t.Fatalf("existing declaration changed: %v", err)
+			if plan.Fleet.RecoverExitedSeats != recoverExited || !bytes.Equal(plan.FleetData, released) {
+				t.Fatalf("schema-2 adoption re-encoded declaration:\n%s\nwant:\n%s", plan.FleetData, released)
 			}
 		})
 	}
@@ -241,16 +308,7 @@ func TestTeamCreateAdoptsSameNameReleasedDeclaration(t *testing.T) {
 func TestDecodeTeamCreatePlanV0350SavedAction(t *testing.T) {
 	f := newTeamCreateTestEnvWithMode(t, "")
 	plan := f.plan
-	plan.Fleet.Agents = slices.Clone(plan.Fleet.Agents)
-	for i := range plan.Fleet.Agents {
-		plan.Fleet.Agents[i].LaunchRole = ""
-		plan.Fleet.Agents[i].Adapter = ""
-	}
-	encoded, err := json.MarshalIndent(plan.Fleet, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan.FleetData = append(encoded, '\n')
+	plan.Fleet, plan.FleetData = teamDeclarationFixture(t, f.project, plan.Fleet, true, false)
 	raw, err := json.Marshal(plan)
 	if err != nil {
 		t.Fatal(err)
@@ -266,6 +324,43 @@ func TestDecodeTeamCreatePlanV0350SavedAction(t *testing.T) {
 		if agent.LaunchRole != "" {
 			t.Fatalf("v0.350.0 resume added role %q", agent.LaunchRole)
 		}
+	}
+}
+
+func TestDecodeTeamCreatePlanV0350Schema2ConsultantSavedAction(t *testing.T) {
+	for _, recoverExited := range []bool{false, true} {
+		// Review finding: schema-2 consultant saved actions had no no-role resume coverage.
+		t.Run(fmt.Sprintf("recovery_%t", recoverExited), func(t *testing.T) {
+			f := newTeamCreateTestEnvWithMode(t, "")
+			request := consultantWriterRequest()
+			plan, err := makeTeamCreatePlan(request, consultantWriterRepository(f.project), f.store, f.env.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan.Fleet, plan.FleetData = teamDeclarationFixture(t, f.project, plan.Fleet, recoverExited, false)
+			raw, err := json.Marshal(plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resumed, err := decodeTeamCreatePlan(raw, request, f.store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resumed.Fleet.RecoverExitedSeats != recoverExited || !bytes.Equal(resumed.FleetData, plan.FleetData) {
+				t.Fatalf("schema-2 resume changed declaration: %+v", resumed.Fleet)
+			}
+			consultants := 0
+			for _, agent := range resumed.Fleet.Agents {
+				if agent.LaunchRole == "consultant" {
+					consultants++
+				} else if agent.LaunchRole != "" {
+					t.Fatalf("schema-2 resume added role %q", agent.LaunchRole)
+				}
+			}
+			if consultants != 1 {
+				t.Fatalf("schema-2 resume consultants = %d, want 1", consultants)
+			}
+		})
 	}
 }
 
