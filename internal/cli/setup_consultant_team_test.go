@@ -41,11 +41,16 @@ func TestSetupPreviewAcceptsConsultantTeamFleet(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectedAgents := slices.Clone(plan.Agents)
-	for i := range expectedAgents {
-		// The setup preview derives this field instead of serializing it.
-		expectedAgents[i].LaunchRole = ""
-	}
 	if !reflect.DeepEqual(result.Preview.Agents, expectedAgents) {
 		t.Fatalf("consultant team setup agents = %+v, want %+v", result.Preview.Agents, expectedAgents)
+	}
+	withoutRoles := result.Preview
+	withoutRoles.Agents = slices.Clone(result.Preview.Agents)
+	for i := range withoutRoles.Agents {
+		withoutRoles.Agents[i].LaunchRole = ""
+	}
+	digest, err := setupPreviewDigest(withoutRoles)
+	if err != nil || digest != result.Preview.Digest {
+		t.Fatalf("seat identity changed setup approval digest: got %q, want %q, err=%v", digest, result.Preview.Digest, err)
 	}
 }

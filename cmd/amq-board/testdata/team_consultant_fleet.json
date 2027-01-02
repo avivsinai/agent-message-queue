@@ -6,6 +6,7 @@
   "agents": [
     {
       "handle": "alpha-lead",
+      "launch_role": "lead",
       "command": [
         "claude",
         "--model",
@@ -16,6 +17,7 @@
     },
     {
       "handle": "alpha-1",
+      "launch_role": "coder",
       "command": [
         "codex",
         "--model",
@@ -30,6 +32,7 @@
     },
     {
       "handle": "alpha-2",
+      "launch_role": "coder",
       "command": [
         "agy",
         "--model",

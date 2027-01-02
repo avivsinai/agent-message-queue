@@ -394,8 +394,10 @@ whether a doorbell waits. Turn it on for one seat with
 change without a restart. Turning it on applies from the next delivery: a
 doorbell already being typed finishes without the guard. Turning it off
 applies at once, also to a doorbell that waits for its Enter. With the guard off, an
-installed Claude or Cursor submit hook still records the submit time in
-`agents/<me>/.wake.submit`; no wake reads it. `coop exec` prints `input guard: off`
+installed Claude or Codex raw-mode submit hook, or a Cursor raw or paste
+submit hook, still records the submit time in `agents/<me>/.wake.submit`.
+No wake reads a stamp while the guard is off, and no wake reads a Codex stamp
+yet. `coop exec` prints `input guard: off`
 (or `off (Linux)` on Linux), `plain` (with the `install-dialog-hook` hint when
 Claude Code or Cursor lacks its submit hook), or `proper (claude)` /
 `proper (cursor)`, and appends `, attended: on` when `attended` is enabled.
@@ -465,8 +467,13 @@ wake's first own write of a launch, `input_quiet_for` and the existing input
 deferral decide, as before. With the co-op hooks installed on Claude Code,
 a held doorbell reaches the model at the user's next submit, through the hook.
 
-A managed Claude Code or Cursor CLI seat with the installed submit hook records
-the submit time, which arms the guard and keeps its terminal sampled. The
+A managed Claude Code or Codex CLI seat in raw mode, or a Cursor CLI seat in
+raw or paste mode, records the submit time with the installed submit hook.
+For Claude Code and Cursor this arms the guard and keeps the terminal sampled.
+A Codex seat keeps the plain guard, and no wake reads its stamp yet. An
+existing close-form installation keeps its approval guard. Codex writes the
+stamp only after `amq wake install-dialog-hook --harness codex` runs again and
+the changed prompt hook is trusted again in Codex `/hooks`. The
 stamp is not evidence that the editor was emptied: a queued or system item
 runs the same hook. `amq wake install-dialog-hook`
 installs the Claude Code hook, and updates an earlier installation's submit entry.

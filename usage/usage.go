@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -219,6 +220,13 @@ const (
 	FailLock             = "lock_unavailable"
 )
 
+// EmptyReport is a valid report that held no plan window. It proves a
+// delivery, never a quota. Evidence.ObservedAt is the newest such report.
+type EmptyReport struct {
+	// Since is the first report of the unbroken run.
+	Since time.Time `json:"since"`
+}
+
 // Result is the facts of one read or collection pass.
 type Result struct {
 	Windows    []Fact[Window]   `json:"windows"`
@@ -226,6 +234,9 @@ type Result struct {
 	Buckets    []Fact[Bucket]   `json:"buckets"`
 	Identities []Fact[Identity] `json:"identities"`
 	Failures   []Fact[Failure]  `json:"failures"`
+	// EmptyReports are kept apart from Windows, so they never stand in for
+	// a quota reading.
+	EmptyReports []Fact[EmptyReport] `json:"empty_reports,omitempty"`
 }
 
 // Attempt is one reserved collection dispatch. An attempt is written
@@ -256,6 +267,7 @@ func (r Result) ForHome(provider, home string) Result {
 	out.Buckets = filter(r.Buckets, match)
 	out.Identities = filter(r.Identities, match)
 	out.Failures = filter(r.Failures, match)
+	out.EmptyReports = filter(r.EmptyReports, match)
 	return out
 }
 
@@ -268,6 +280,7 @@ func (r Result) WithoutHome(provider, home string) Result {
 	out.Buckets = filter(r.Buckets, other)
 	out.Identities = filter(r.Identities, other)
 	out.Failures = filter(r.Failures, other)
+	out.EmptyReports = filter(r.EmptyReports, other)
 	return out
 }
 
@@ -279,6 +292,8 @@ func Merge(a, b Result) Result {
 		Buckets:    append(append([]Fact[Bucket]{}, a.Buckets...), b.Buckets...),
 		Identities: append(append([]Fact[Identity]{}, a.Identities...), b.Identities...),
 		Failures:   append(append([]Fact[Failure]{}, a.Failures...), b.Failures...),
+
+		EmptyReports: slices.Concat(a.EmptyReports, b.EmptyReports),
 	}
 }
 

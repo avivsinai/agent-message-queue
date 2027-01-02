@@ -38,7 +38,7 @@ func TestPublicCopyCommandsOmitAbsoluteRoot(t *testing.T) {
 	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
 	ask.Root = root
 	answered := requestMessage("answered", "answer", ask.Thread, reservedHuman, []string{"lead"}, "s1", requestNow, ask.ID)
-	items := answeredItems(map[string]Message{ask.Key: ask, answered.Key: answered}, nil, requestNow, projectIdentityCache{}, nil)
+	items := answeredItems(map[string]Message{ask.Key: ask, answered.Key: answered}, nil, requestNow, projectIdentityCache{}, testLabelKey, nil)
 	if len(items) != 1 || items[0].Read == nil {
 		t.Fatalf("answered items = %+v", items)
 	}

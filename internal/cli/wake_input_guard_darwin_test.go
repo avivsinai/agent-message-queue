@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/creack/pty"
@@ -194,6 +197,94 @@ func doorbellOnPrivateTTY(t *testing.T, hooked bool, mode string, guard bool, ho
 		return ok
 	}
 	return h, read, quietWaits
+}
+
+func TestWakeSubmitStampHooks(t *testing.T) {
+	const thread = "01a165af-5f6d-7270-bb60-671490b46ea1"
+	tests := []struct {
+		name, harness, mode, session string
+		agentType                    string
+		ownIdentity, wantStamp       bool
+	}{
+		{name: "Claude own seat", harness: "claude", mode: wakeInjectModeRaw, session: "local", ownIdentity: true, wantStamp: true},
+		// Review finding: a Claude seat started with --agent names that agent in its own prompts.
+		{name: "Claude own seat with --agent", harness: "claude", mode: wakeInjectModeRaw, session: "local", agentType: "reviewer", ownIdentity: true, wantStamp: true},
+		{name: "Cursor own seat", harness: "cursor", mode: wakeInjectModeRaw, session: "cursor-local", ownIdentity: true, wantStamp: true},
+		// Review finding: Codex ran UserPromptSubmit through close without recording the submit.
+		{name: "Codex own seat", harness: "codex", mode: wakeInjectModeRaw, session: thread, ownIdentity: true, wantStamp: true},
+		{name: "Codex missing AM_ME with explicit me", harness: "codex", mode: wakeInjectModeRaw, session: thread},
+		{name: "Codex missing session id", harness: "codex", mode: wakeInjectModeRaw, ownIdentity: true},
+		{name: "Codex paste mode", harness: "codex", mode: wakeInjectModePaste, session: thread, ownIdentity: true},
+		// Review finding: Codex marks a child with agent_type even when agent_id is absent.
+		{name: "Codex child agent type", harness: "codex", mode: wakeInjectModeRaw, session: thread, agentType: "child", ownIdentity: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, _ := doorbellOnPrivateTTY(t, false, tc.mode, false, tc.harness)
+			t.Setenv("CODEX_HOME", t.TempDir())
+			if !tc.ownIdentity {
+				setOptionalEnv(t, envMe, "", false)
+			}
+			host := launch.Ancestors()[0]
+			args := []string{"--host-pid", strconv.Itoa(host.PID), "--root", h.root, "--me", "codex"}
+			input := fmt.Sprintf(`{"hook_event_name":"UserPromptSubmit","session_id":%q}`, tc.session)
+			if tc.agentType != "" {
+				input = fmt.Sprintf(`{"hook_event_name":"UserPromptSubmit","session_id":%q,"agent_type":%q}`, tc.session, tc.agentType)
+			}
+			switch tc.harness {
+			case "codex":
+				args = append(args, "--harness", "codex", "submit")
+			case "cursor":
+				args = append(args, "--harness", "cursor", "submit")
+				input = fmt.Sprintf(`{"hook_event_name":"beforeSubmitPrompt","conversation_id":%q}`, tc.session)
+			default:
+				args = append(args, "submit")
+			}
+			if err := runWakeDialog(args, strings.NewReader(input)); err != nil {
+				t.Fatal(err)
+			}
+			_, err := os.Stat(filepath.Join(fsq.AgentBase(h.root, "codex"), wakeSubmitFile))
+			if tc.wantStamp && err != nil {
+				t.Fatalf("submit stamp: %v", err)
+			}
+			if !tc.wantStamp && !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unexpected submit stamp: %v", err)
+			}
+		})
+	}
+	t.Run("Codex installed prompt hook without marker", func(t *testing.T) {
+		h, _, _ := doorbellOnPrivateTTY(t, false, wakeInjectModeRaw, false, "codex")
+		t.Setenv("CODEX_HOME", t.TempDir())
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		binDir := t.TempDir()
+		fakeAMQ := filepath.Join(binDir, "amq")
+		script := "#!/bin/sh\nexec " + hookfile.ShellQuote(executable) + ` "$@"` + "\n"
+		if err := os.WriteFile(fakeAMQ, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		store, err := codexDialogStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var command string
+		for _, hook := range codexDialogHooks(fakeAMQ, store) {
+			if hook.Event == "UserPromptSubmit" {
+				command = hook.Command
+			}
+		}
+		cmd := exec.Command("/bin/sh", "-c", command)
+		cmd.Env = append(os.Environ(), "PATH="+binDir+":/usr/bin:/bin", cliHelperEnv+"=1", "AMQ_NO_UPDATE_CHECK=1")
+		cmd.Stdin = strings.NewReader(`{"hook_event_name":"UserPromptSubmit","session_id":"01a165af-5f6d-7270-bb60-671490b46ea1"}`)
+		if out, err := cmd.CombinedOutput(); err != nil || len(out) != 0 {
+			t.Fatalf("installed prompt hook: err=%v output=%q", err, out)
+		}
+		if _, err := os.Stat(filepath.Join(fsq.AgentBase(h.root, "codex"), wakeSubmitFile)); err != nil {
+			t.Fatalf("installed prompt hook stamp: %v", err)
+		}
+	})
 }
 
 // agent-message-queue-fsmt: a pause in a draft let the old quiet timer type a doorbell into it.

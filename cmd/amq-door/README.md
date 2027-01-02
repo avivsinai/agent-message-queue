@@ -93,6 +93,12 @@ stdin, never logs secrets, and exits `6` with `status: "auth_required"` or
 `"peer_action_required"` when human authentication or owner-terminal approval
 is needed.
 
+Doctor and the final setup check require TLS 1.3 with `X25519MLKEM768` on
+each public discovery, MCP and relay probe. A failure exits with code 6.
+Each result describes the connection to the public TLS terminator. It cannot
+certify a proxy's upstream connection or rule out fallback for other clients.
+Doctor also warns when one AMQ executable shadows another on PATH.
+
 Mailbox creation, fixed tokens, paired-host write access, removal, and login
 recovery moved to [Commands](../../docs/door/operation.md#commands).
 

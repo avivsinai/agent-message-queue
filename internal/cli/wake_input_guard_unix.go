@@ -29,8 +29,11 @@ func wakeSubmitModeSupported(cursor bool, mode string) bool {
 
 func recordWakeSubmit(dirfd int, dir *wakeAgentDir, in wakeDialogHookInput) {
 	cursor := in.cursorReceiver && in.Event == "beforeSubmitPrompt" && in.ConversationID != ""
-	claude := !in.cursorReceiver && in.Event == "UserPromptSubmit" && in.SessionID != ""
-	if runtime.GOOS != "darwin" || !in.ownIdentity || (!cursor && !claude) || in.AgentID != "" {
+	// A Codex child may carry only agent_type. Claude Code also sends it for
+	// the seat's own prompts when the session runs with --agent.
+	codex := in.codexReceiver && in.Event == "UserPromptSubmit" && in.SessionID != "" && in.AgentType == ""
+	claude := !in.cursorReceiver && !in.codexReceiver && in.Event == "UserPromptSubmit" && in.SessionID != ""
+	if runtime.GOOS != "darwin" || !in.ownIdentity || (!cursor && !claude && !codex) || in.AgentID != "" {
 		return
 	}
 	host := wakeDialogHookHost(in.hostPID)

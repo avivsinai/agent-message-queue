@@ -719,7 +719,7 @@ func accountLimitPages(u *UsageView, now time.Time) []pageCostLimit {
 			}
 			for _, l := range a.Limits {
 				var text string
-				if l.Kind == "unknown" {
+				if l.Kind == "unknown" && l.Since.IsZero() {
 					text = pageUnknownLimit(l.Reason, a.Harness)
 				} else {
 					text = clean(limitSentence(l, pageBucket(l.Bucket, a.Harness), a.Harness, now))

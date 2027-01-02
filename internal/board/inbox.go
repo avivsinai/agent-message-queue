@@ -2,6 +2,7 @@ package board
 
 import (
 	"cmp"
+	"encoding/json"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -106,6 +107,15 @@ type OwnerItem struct {
 	permissionRoot     string
 }
 
+// MarshalJSON keeps page-only todo bodies out of the released machine faces.
+func (it OwnerItem) MarshalJSON() ([]byte, error) {
+	type ownerItemJSON OwnerItem
+	if it.Kind == format.KindTodo {
+		it.Body, it.BodyCut = "", false
+	}
+	return json.Marshal(ownerItemJSON(it))
+}
+
 // OwnerOption is one option of a decision.
 type OwnerOption struct {
 	Label   string   `json:"label"`
@@ -172,8 +182,13 @@ type AnsweredItem struct {
 	settledInChat bool
 	// journalOnly marks a terminal journal row that has no message evidence.
 	journalOnly bool
-	// thread is the question's thread for the Inbox page, which draws it in
-	// the answered row. The text and JSON faces name the read command.
+	// The page reads the question and answer note beside the retained thread.
+	// These stay private so the released text and JSON faces keep their shape.
+	bodyKey     string
+	body        string
+	bodyCut     bool
+	options     []format.DecisionOption
+	answerNote  string
 	thread      []OwnerThreadMessage
 	threadOlder int
 }
@@ -306,6 +321,12 @@ func ownerItemForAsk(s Snapshot, threads map[[2]string][]string, a Ask, sessionP
 	message := s.messageEnvelope(a.Key)
 	it := OwnerItem{ruling: a.Ruling, ID: a.Key, Kind: a.Kind, Title: a.Subject, Summary: s.messageSummary(a.Key), From: participantLabel(a.From), pageFrom: ownerFromLabel(a.From), Since: a.Opened, teamSession: a.From.Session}
 	// A review shows its whole request before Approve, as a question does.
+	// An owner todo needs its whole instruction too.
+	if a.Kind == format.KindQuestion || a.Kind == format.KindReviewRequest || a.Kind == format.KindTodo {
+		// Body keys are public: a failed evidence read names only that key.
+		it.bodyKey = publicMessageKey(a.Key, s.labelKey)
+		it.Body, it.BodyCut = ownerQuestionBody(message.Body)
+	}
 	if a.Kind == format.KindQuestion || a.Kind == format.KindReviewRequest {
 		root := sessionPaths[a.Owner.Session]
 		if root == "" && filepath.IsAbs(baseRoot) {
@@ -319,9 +340,6 @@ func ownerItemForAsk(s Snapshot, threads map[[2]string][]string, a Ask, sessionP
 				}
 			}
 		}
-		// Body keys are public: a failed evidence read names only that key.
-		it.bodyKey = publicMessageKey(a.Key, s.labelKey)
-		it.Body, it.BodyCut = ownerQuestionBody(message.Body)
 		it.Thread, it.ThreadOlder = ownerQuestionThread(s, threads[[2]string{message.Namespace, message.Thread}], root, a.Owner.Session)
 	}
 	// Triage is independent of the decision: an invalid stored block hides
@@ -556,7 +574,7 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 	inbox.Answered = append(inbox.Answered, teamOutcomes...)
 	// One order rule for every item kind: blocking first, then oldest.
 	sortOwnerItems(inbox.Items)
-	inbox.Answered = append(inbox.Answered, answeredItems(messages, answerReceipts, now, identities, func(question Message) ([]OwnerThreadMessage, int) {
+	inbox.Answered = append(inbox.Answered, answeredItems(messages, answerReceipts, now, identities, s.labelKey, func(question Message) ([]OwnerThreadMessage, int) {
 		return ownerQuestionThread(s, threads[[2]string{question.Namespace, question.Thread}], question.Root, question.Session)
 	})...)
 	inbox.Answered = append(inbox.Answered, settledInChatItems(s, m.obligations, now, identities)...)
@@ -590,10 +608,25 @@ func answerText(answer Message) string {
 	return "Decision taken; the original question holds its terms"
 }
 
+// answeredNote keeps the words after the answer's first line. The byline
+// already carries that first line, and a decision record carries its full body.
+func answeredNote(answer Message) string {
+	if _, ok, _ := readDecision(answer); ok {
+		return ""
+	}
+	body := strings.TrimSpace(teamMaskText(picture.RedactBody(answer.Body)))
+	_, note, found := strings.Cut(body, "\n")
+	if !found {
+		return ""
+	}
+	note, _ = ownerQuestionBody(strings.TrimSpace(note))
+	return note
+}
+
 // answeredItems pairs recent owner answers with their original questions.
 // Only the matching receipt in the asker's exact mailbox proves a read.
 // thread reads the thread of a question in the mailbox that holds it.
-func answeredItems(messages map[string]Message, receipts map[string]AnswerReceipt, now time.Time, identities projectIdentityCache, thread func(Message) ([]OwnerThreadMessage, int)) []AnsweredItem {
+func answeredItems(messages map[string]Message, receipts map[string]AnswerReceipt, now time.Time, identities projectIdentityCache, labelKey []byte, thread func(Message) ([]OwnerThreadMessage, int)) []AnsweredItem {
 	cutoff := now.Add(-answeredWindow)
 	var out []AnsweredItem
 	for key, answer := range messages {
@@ -608,7 +641,12 @@ func answeredItems(messages map[string]Message, receipts map[string]AnswerReceip
 		if !ok || question.Kind != "question" || !slices.Contains(question.To, reservedHuman) {
 			continue
 		}
-		it := AnsweredItem{ID: key, Title: cleanTitle(question.Subject), From: question.From, Answer: answerText(answer), AnsweredAt: answeredAt}
+		it := AnsweredItem{ID: key, Title: cleanTitle(question.Subject), From: question.From, Answer: answerText(answer), AnsweredAt: answeredAt,
+			bodyKey: publicMessageKey(question.Key, labelKey), answerNote: answeredNote(answer)}
+		it.body, it.bodyCut = ownerQuestionBody(question.Body)
+		if d, ok, _ := readDecision(question); ok {
+			it.options = d.Options
+		}
 		if it.Title == "" {
 			it.Title = "Question answered"
 		}

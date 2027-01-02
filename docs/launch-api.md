@@ -717,8 +717,8 @@ reusable part of a seat, kept in one JSON file:
   defaulted as in a seat entry. The decode is strict: any other field,
   including `handle`, `cwd`, `named`, and `role`, is refused, so a role cannot
   name a role.
-- A seat that names a role holds only `handle`, `role`, `cwd`, `named`, and
-  the per-seat `adopt_conversation`.
+- A seat that names a role holds only `handle`, `role`, `launch_role`, `cwd`,
+  `named`, and the per-seat `adopt_conversation`.
   A seat that also sets a role field is refused; the reason names the seat and
   the field.
 - AMQ resolves roles when it loads the declaration, before it builds the plan.
@@ -781,12 +781,21 @@ sentence in its first AMQ message. AMQ ships no role file, because a role's
 
 Roles exist only in `.amq/launch.json`; a public launch intent names no role.
 A role carries no authority: messaging, routing, and receipts do not change
-because of it. A managed start records the seat's `role`, resolved `cwd`, and
-last declared `--model` value under `launch` in its next identity observation.
-These are declaration metadata, not provider-effective configuration. The
-board joins them to its roster by exact `(session, handle)`. Legacy or manual
-identity records, and declarations without a role or model, leave those fields
-empty; a later start or attach refreshes the observation.
+because of it. A direct seat can also declare `launch_role` as identity
+metadata. Board-created teams set it to `lead` for the lead and `coder` for
+each coder. When a seat sets both `role` and `launch_role`, they must match.
+
+A managed start records the seat's `launch_role`, or its `role` when
+`launch_role` is absent, plus resolved `cwd` and the last declared `--model`
+value under `launch` in its next identity observation. These are declaration
+metadata, not provider-effective configuration. The board joins them to its
+roster by exact `(session, handle)`. Legacy or manual identity records, and
+declarations without a role or model, leave those fields empty. A later start
+or attach refreshes the observation.
+
+An older AMQ refuses a declaration that contains `launch_role` as an unknown
+field. This applies after a downgrade, or on a second machine with an older
+AMQ when the repository commits `.amq/launch.json`.
 
 ### External mailboxes
 

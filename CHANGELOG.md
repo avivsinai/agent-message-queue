@@ -8,6 +8,22 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.353.0](https://github.com/avivsinai/agent-message-queue/compare/v0.352.0...v0.353.0) (2027-01-02)
+
+
+### Bug Fixes
+
+* **board:** show a Claude report that has no limit numbers ([#3418](https://github.com/avivsinai/agent-message-queue/issues/3418)) ([210b8ea](https://github.com/avivsinai/agent-message-queue/commit/210b8ea4f4e4f297b28c7401d03dd4d6925acee9))
+* **board:** show answered question details ([#3416](https://github.com/avivsinai/agent-message-queue/issues/3416)) ([26ce2e9](https://github.com/avivsinai/agent-message-queue/commit/26ce2e9be7e4f90cc1fde3cd08886b3f10e63bd1))
+
+## [0.352.0](https://github.com/avivsinai/agent-message-queue/compare/v0.351.0...v0.352.0) (2027-01-02)
+
+
+### Features
+
+* **owner:** add durable follow records ([#3408](https://github.com/avivsinai/agent-message-queue/issues/3408)) ([99c353e](https://github.com/avivsinai/agent-message-queue/commit/99c353ed965b1cf80562b0674bf56383c6fc6b5d))
+* **wake:** record Codex prompt submits ([#3413](https://github.com/avivsinai/agent-message-queue/issues/3413)) ([184428c](https://github.com/avivsinai/agent-message-queue/commit/184428c6297282d1628af72597b7f51c623b94cc))
+
 ## [0.351.0](https://github.com/avivsinai/agent-message-queue/compare/v0.350.1...v0.351.0) (2027-01-02)
 
 

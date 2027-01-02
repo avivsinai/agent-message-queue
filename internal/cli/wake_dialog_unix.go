@@ -37,6 +37,7 @@ type wakeDialogHookInput struct {
 	SessionID      string `json:"session_id"`
 	ConversationID string `json:"conversation_id"`
 	cursorReceiver bool
+	codexReceiver  bool
 	Tool           string `json:"tool_name"`
 	ToolUseID      string `json:"tool_use_id"`
 	TranscriptPath string `json:"transcript_path"`
@@ -456,7 +457,7 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 		"stdin removes it. With --harness codex or cursor only a turn or session event",
 		"removes it; for codex without AM_* the seat is the one amq coop exec recorded for",
 		"the hook's session_id.",
-		"On macOS the Claude submit hook records the submitting host and closes the dialog.",
+		"On macOS a Claude, Codex or Cursor submit hook records the submitting host and closes the dialog.",
 		"close-startup takes --opened-at and --kind, reads no stdin, and removes only that exact Startup marker.",
 		"A late provider-token close exits 0 quietly; an unmatched operator close returns not found.")
 	if handled, err := parseFlagsAllowPositionals(fs, args, usage); err != nil {
@@ -497,6 +498,7 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 	}
 	in.hostPID = *hostPID
 	in.cursorReceiver = !closeStartup && *harness == "cursor"
+	in.codexReceiver = codex
 
 	root := *rootFlag
 	if root == "" {
@@ -534,6 +536,9 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 	closeErr := agentDir.withFD(func(dirfd int) error {
 		if closeStartup {
 			return closeStartupMarkerAt(dirfd, agentDir, *openedAt, *kind, *startupToken, *sessionID)
+		}
+		if codex && in.Event == "UserPromptSubmit" {
+			recordWakeSubmit(dirfd, agentDir, in)
 		}
 		if in.cursorReceiver && fs.Arg(0) == "submit" {
 			recordWakeSubmit(dirfd, agentDir, in)
