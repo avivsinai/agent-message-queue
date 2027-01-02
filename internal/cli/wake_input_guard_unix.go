@@ -29,8 +29,9 @@ func wakeSubmitModeSupported(cursor bool, mode string) bool {
 
 func recordWakeSubmit(dirfd int, dir *wakeAgentDir, in wakeDialogHookInput) {
 	cursor := in.cursorReceiver && in.Event == "beforeSubmitPrompt" && in.ConversationID != ""
-	claude := !in.cursorReceiver && in.Event == "UserPromptSubmit" && in.SessionID != ""
-	if runtime.GOOS != "darwin" || !in.ownIdentity || (!cursor && !claude) || in.AgentID != "" {
+	codex := in.codexReceiver && in.Event == "UserPromptSubmit" && in.SessionID != ""
+	claude := !in.cursorReceiver && !in.codexReceiver && in.Event == "UserPromptSubmit" && in.SessionID != ""
+	if runtime.GOOS != "darwin" || !in.ownIdentity || (!cursor && !claude && !codex) || in.AgentID != "" || in.AgentType != "" {
 		return
 	}
 	host := wakeDialogHookHost(in.hostPID)
